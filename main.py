@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pygame
 import asyncio
 import sys
 
