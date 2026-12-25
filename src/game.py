@@ -245,11 +245,12 @@ class Game:
         # UI 按鈕矩形
         self.perk_choices: list[dict[str, Any]] = []
         self.perk_rects: list[pygame.Rect] = []
+        self._reward_log_queue: list[dict[str, float | int]] = []
         self.title_btn_start = pygame.Rect(VIRTUAL_WIDTH // 2 - 64, 122, 128, 26)
         self.title_btn_records = pygame.Rect(VIRTUAL_WIDTH // 2 - 64, 154, 128, 24)
         self.records_btn_back = pygame.Rect(VIRTUAL_WIDTH // 2 - 58, 232, 116, 24)
         self.char_btn_back = pygame.Rect(VIRTUAL_WIDTH // 2 - 58, 234, 116, 22)
-        c_w, c_h, c_gap = 138, 158, 11
+        c_w, c_h, c_gap = 108, 158, 8
         c_total = c_w * len(CHARACTER_ORDER) + c_gap * (len(CHARACTER_ORDER) - 1)
         cx0 = (VIRTUAL_WIDTH - c_total) // 2
         self.char_card_rects: list[pygame.Rect] = [
@@ -259,8 +260,11 @@ class Game:
         self._char_previews: dict[str, pygame.Surface] = {}
         base_idle = self.sprites.get("player_idle")
         for cid in CHARACTER_ORDER:
-            tinted = tint_surface(base_idle, CHARACTERS[cid].get("tint_color", (255, 255, 255)))
-            self._char_previews[cid] = pygame.transform.scale(tinted, (32, 32))
+            if cid == "gunmu":
+                self._char_previews[cid] = pygame.transform.scale(self.sprites.get("player_gunmu_0"), (32, 32))
+            else:
+                tinted = tint_surface(base_idle, CHARACTERS[cid].get("tint_color", (255, 255, 255)))
+                self._char_previews[cid] = pygame.transform.scale(tinted, (32, 32))
         self.victory_btn_finish = pygame.Rect(VIRTUAL_WIDTH // 2 - 122, 146, 114, 42)
         self.victory_btn_endless = pygame.Rect(VIRTUAL_WIDTH // 2 + 8, 146, 114, 42)
         self.pause_buttons: list[tuple[str, pygame.Rect]] = [
@@ -393,6 +397,7 @@ class Game:
         self._empty_warn_timer = 0.0
         self._wheel_switch_cd = 0.0
         self.perk_choices.clear()
+        self._reward_log_queue.clear()
         self.perk_rects.clear()
         self.player = Player(0.0, 0.0, char_id=self.selected_char_id)
         self.floor = generate_floor(1, owned_weapons=self.player.owned_weapons)
@@ -507,6 +512,7 @@ class Game:
                     orb_count=COIN_CHEST_ORB_COUNT,
                     spread_radius=22.0,
                 )
+                self._maybe_queue_reward_log(room.chest.x, room.chest.y)
                 return
 
         # 商店商品購買互動
@@ -812,6 +818,19 @@ class Game:
                     if self.player.cycle_weapon(-1 if event.y > 0 else 1):
                         self._wheel_switch_cd = WHEEL_SWITCH_DEBOUNCE
 
+    def _maybe_queue_reward_log(self, x: float, y: float) -> None:
+        if self.player.char_id != "gunmu":
+            return
+        chance = float(self.player.char_cfg.get("reward_log_chance", 0.18))
+        if random.random() >= chance:
+            return
+        delay = float(self.player.char_cfg.get("reward_log_delay", 0.8))
+        coins = int(self.player.char_cfg.get("reward_log_coins", 8))
+        self.floating_texts.append(
+            FloatingText(x, y - 26, "獲得：滾木×1", COLORS["text"], life=1.0)
+        )
+        self._reward_log_queue.append({"timer": delay, "coins": coins})
+
     def _damage_player(self, amount: int) -> None:
         if self.player.take_damage(amount):
             self.audio.play("hit_player")
@@ -873,6 +892,7 @@ class Game:
                 orb_count=boss_orbs,
                 spread_radius=36.0,
             )
+            self._maybe_queue_reward_log(px, py)
             spawn_burst_particles(
                 self.particles,
                 px,
@@ -1291,6 +1311,19 @@ class Game:
                 new_bullets, new_slash, sfx = self.player.try_attack()
                 if sfx:
                     self.audio.play(sfx)
+                if self.player.last_ambush_triggered:
+                    self.player.last_ambush_triggered = False
+                    self.floating_texts.append(
+                        FloatingText(
+                            self.player.x,
+                            self.player.y - 22,
+                            "偷襲 ×1.60!",
+                            self.player.char_cfg.get("accent_color", COLORS["text_gold"]),
+                            life=0.85,
+                        )
+                    )
+                    if random.random() < 0.25:
+                        self.audio.play("door_creak")
                 if self.player.wine_last_notice:
                     n_col = (
                         COLORS["confucius_ren"]
@@ -1383,18 +1416,18 @@ class Game:
 
             b_rect = b.rect
 
-            # 木箱碰撞：穿透彈打碎木箱後可繼續前進
+            # 木箱碰撞：穿透彈／滾木打碎木箱後可繼續前進
             for cr in room.crates:
                 if cr.alive and id(cr) not in b.hit_ids and b_rect.colliderect(cr.rect):
                     b.hit_ids.add(id(cr))
                     self._damage_crate(room, cr)
-                    if b.pierce <= 0:
+                    if not b.is_void_log and b.pierce <= 0:
                         b.alive = False
                         break
             if not b.alive:
                 continue
 
-            # 小怪碰撞：支援穿透 + 緩速
+            # 小怪碰撞：支援穿透 + 緩速 + 滾木擊退暈眩
             for e in room.enemies:
                 if not e.alive or id(e) in b.hit_ids:
                     continue
@@ -1404,7 +1437,10 @@ class Game:
                     spd = math.hypot(b.vx, b.vy) or 1.0
                     zhi_mult = 1.18 if getattr(e, "zhi_mark_timer", 0.0) > 0.0 else 1.0
                     hit_dmg = max(1, int(round(b.damage * b.crit_mult * zhi_mult)))
-                    killed = e.take_damage(hit_dmg, (b.vx / spd) * 110.0, (b.vy / spd) * 110.0)
+                    kb_force = b.knockback if b.is_void_log else 110.0
+                    killed = e.take_damage(hit_dmg, (b.vx / spd) * kb_force, (b.vy / spd) * kb_force)
+                    if b.stun_duration > 0.0:
+                        e.stun_timer = max(e.stun_timer, b.stun_duration)
                     if b.slow_duration > 0.0:
                         e.apply_slow(b.slow_ratio, b.slow_duration)
                         spawn_burst_particles(
@@ -1450,6 +1486,8 @@ class Game:
                         )
                     if bounced:
                         break
+                    if b.is_void_log:
+                        continue
                     if b.pierce > 0:
                         b.pierce -= 1
                     else:
@@ -1487,7 +1525,8 @@ class Game:
                 spd = math.hypot(b.vx, b.vy) or 1.0
                 sh_mult = b.shield_mult if had_shield else 1.0
                 hit_dmg = max(1, int(round(b.damage * b.crit_mult * sh_mult)))
-                killed = boss.take_damage(hit_dmg, (b.vx / spd) * 80.0, (b.vy / spd) * 80.0)
+                boss_kb = b.knockback if b.is_void_log else 80.0
+                killed = boss.take_damage(hit_dmg, (b.vx / spd) * boss_kb, (b.vy / spd) * boss_kb)
                 if b.slow_duration > 0.0 and hasattr(boss, "apply_slow"):
                     slow_pct = max(0.0, 1.0 - b.slow_ratio)
                     if boss.apply_slow(slow_pct, b.slow_duration):
@@ -1670,26 +1709,37 @@ class Game:
 
         # 敵人與 Boss 更新（含邊界安全鉗制，防止被擊退到牆外導致卡關）
         p_rect = self.player.rect
+        player_visible = not self.player.is_stealthed
         for e in room.enemies:
             if not e.alive:
                 continue
-            spawned = e.update(dt, self.player.x, self.player.y, room.is_solid_rect)
+            spawned = e.update(
+                dt,
+                self.player.x,
+                self.player.y,
+                room.is_solid_rect,
+                target_visible=player_visible,
+            )
             room.clamp_entity_inside(e)
             if spawned:
                 self.enemy_bullets.extend(spawned)
-            if p_rect.colliderect(e.rect):
+            if player_visible and p_rect.colliderect(e.rect):
                 self._damage_player(e.contact_damage)
 
         if boss is not None and boss.alive:
-            spawned = boss.update(dt, self.player.x, self.player.y, room.is_solid_rect)
+            if player_visible:
+                boss_tx, boss_ty = self.player.x, self.player.y
+            else:
+                boss_tx, boss_ty = self.player.last_visible_pos
+            spawned = boss.update(dt, boss_tx, boss_ty, room.is_solid_rect)
             room.clamp_entity_inside(boss)
             if spawned:
                 self.enemy_bullets.extend(spawned)
-            if self.player.hp > 0 and p_rect.colliderect(boss.rect):
+            if player_visible and self.player.hp > 0 and p_rect.colliderect(boss.rect):
                 cdmg = boss.current_contact_damage
                 if cdmg > 0:
                     self._damage_player(cdmg)
-            if self.player.hp > 0 and hasattr(boss, "get_hazard_damage"):
+            if player_visible and self.player.hp > 0 and hasattr(boss, "get_hazard_damage"):
                 hdmg = boss.get_hazard_damage(p_rect)
                 if hdmg > 0:
                     self._damage_player(hdmg)
@@ -1698,14 +1748,47 @@ class Game:
         for eb in self.enemy_bullets:
             if not eb.alive:
                 continue
-            if eb.update(dt, room.is_solid_for_bullet):
+            if eb.homing and player_visible:
+                hit_w = eb.update_homing(dt, [(self.player.x, self.player.y)], room.is_solid_for_bullet)
+            else:
+                hit_w = eb.update(dt, room.is_solid_for_bullet)
+            if hit_w:
                 spawn_burst_particles(
                     self.particles, eb.x, eb.y, COLORS["bullet_enemy_single"], count=3, speed_min=18.0, speed_max=50.0, life=0.16, size=1
                 )
                 continue
             if eb.rect.colliderect(p_rect):
+                if not player_visible:
+                    # 不可觀測：敵彈無效穿過
+                    continue
+                if self.player.is_transparent_passive and id(self.player) not in eb.hit_ids:
+                    miss_chance = float(self.player.char_cfg.get("ghost_miss_chance", 0.15))
+                    if random.random() < miss_chance:
+                        eb.hit_ids.add(id(self.player))
+                        self.floating_texts.append(
+                            FloatingText(self.player.x, self.player.y - 16, "MISS(空氣)", COLORS["text_dim"], life=0.7)
+                        )
+                        continue
+                if id(self.player) in eb.hit_ids:
+                    continue
                 eb.alive = False
                 self._damage_player(eb.damage)
+
+        # M10：「獎勵滾木」延遲發放佇列
+        if self._reward_log_queue:
+            pending_logs: list[dict[str, float | int]] = []
+            for entry in self._reward_log_queue:
+                rem = float(entry["timer"]) - dt
+                if rem <= 0.0:
+                    bonus = int(entry["coins"])
+                    self.run_coins += bonus
+                    self.floating_texts.append(
+                        FloatingText(self.player.x, self.player.y - 24, f"獎勵滾木 +{bonus}G", COLORS["text_gold"], life=1.1)
+                    )
+                else:
+                    entry["timer"] = rem
+                    pending_logs.append(entry)
+            self._reward_log_queue = pending_logs
 
         # M9：《法姆的酒》地面水窪／地獄火池更新
         if self.wine_puddles:

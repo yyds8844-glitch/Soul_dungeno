@@ -1457,6 +1457,78 @@ GRID_BOSS_MAGMA_FIST: tuple[str, ...] = (
 )
 
 # ==============================================================================
+# M10：棍母（虛無青灰無臉虛線空心剪影 2 幀）與滾木投射物（24x12）
+# ==============================================================================
+PALETTE_GUNMU: Palette = {
+    "o": (182, 198, 214),  # 虛無青灰虛線外框
+    "d": (118, 134, 152),  # 暗青灰殘影像素
+    "f": (62, 74, 88),     # 極淡空心內部微光
+    "q": (224, 236, 248),  # 高亮冷白微芒
+}
+
+GRID_PLAYER_GUNMU_0: tuple[str, ...] = (
+    "................",
+    ".....o.o.o......",
+    "....o.....o.....",
+    "...d...q...d....",
+    "....o.fff.o.....",
+    ".....d...d......",
+    "...o.o...o.o....",
+    "..o..f...f..o...",
+    "..d..f...f..d...",
+    "..o..f...f..o...",
+    "...o.d...d.o....",
+    "....o.o.o.o.....",
+    "....o.....o.....",
+    "...d..o.o..d....",
+    "...o..d.d..o....",
+    "................",
+)
+
+GRID_PLAYER_GUNMU_1: tuple[str, ...] = (
+    "................",
+    "....o.o.o.o.....",
+    "...d.......d....",
+    "...o...q...o....",
+    "....d.fff.d.....",
+    ".....o...o......",
+    "..o..d...d..o...",
+    "..d..f...f..d...",
+    "...o.f...f.o....",
+    "..o..f...f..o...",
+    "..d..o...o..d...",
+    "....d.o.o.d.....",
+    "...o.......o....",
+    "....d.o.o.d.....",
+    "....o.....o.....",
+    "................",
+)
+
+PALETTE_VOID_LOG: Palette = {
+    "k": (42, 28, 20),     # 深褐外框
+    "b": (122, 82, 50),    # 樹皮中褐
+    "l": (162, 114, 72),   # 亮面木紋
+    "d": (86, 56, 34),     # 暗面樹皮
+    "r": (204, 166, 120),  # 截面年輪亮色
+    "g": (182, 198, 214),  # 虛無青灰邊緣靈光
+}
+
+GRID_PROJECTILE_VOID_LOG: tuple[str, ...] = (
+    "...gggggggggggggggggg...",
+    ".kkbbbbbbbbbbbbbbbbbbkk.",
+    "krrblblblblblblblblblrrk",
+    "krdbllllllllllllllllbdrk",
+    "krrbdddbbbbbbbbdddbblrrk",
+    "krdbbbbblllddllbbbbbbdrk",
+    "krrbllddbbbbbbbddllblrrk",
+    "krdbbbbbbbbbllbbbbbbbdrk",
+    "krrbddbbbbbbbbbbddbbbrrk",
+    "krdbddddddddddddddddbdrk",
+    ".kkddddddddddddddddddkk.",
+    "...gggggggggggggggggg...",
+)
+
+# ==============================================================================
 # 統一精靈規格註冊表：(字元矩陣, 調色盤, 預期寬高)
 # ==============================================================================
 SPRITE_SPECS: dict[str, tuple[tuple[str, ...], Palette, tuple[int, int]]] = {
@@ -1464,6 +1536,9 @@ SPRITE_SPECS: dict[str, tuple[tuple[str, ...], Palette, tuple[int, int]]] = {
     "player_idle": (GRID_PLAYER_IDLE, PALETTE_PLAYER, (16, 16)),
     "player_walk_0": (GRID_PLAYER_WALK_0, PALETTE_PLAYER, (16, 16)),
     "player_walk_1": (GRID_PLAYER_WALK_1, PALETTE_PLAYER, (16, 16)),
+    # 玩家（M10 棍母：虛線空心剪影 2 幀）
+    "player_gunmu_0": (GRID_PLAYER_GUNMU_0, PALETTE_GUNMU, (16, 16)),
+    "player_gunmu_1": (GRID_PLAYER_GUNMU_1, PALETTE_GUNMU, (16, 16)),
     # 4 把手持武器 + 2 把 Boss 專屬武器
     "weapon_pistol": (GRID_WEAPON_PISTOL, PALETTE_WEAPON, (16, 16)),
     "weapon_rifle": (GRID_WEAPON_RIFLE, PALETTE_WEAPON, (16, 16)),
@@ -1531,6 +1606,8 @@ SPRITE_SPECS: dict[str, tuple[tuple[str, ...], Palette, tuple[int, int]]] = {
     "pickup_shield": (GRID_PICKUP_SHIELD, PALETTE_PICKUP, (10, 10)),
     "pickup_coin": (GRID_PICKUP_COIN, PALETTE_PICKUP, (10, 10)),
     "pickup_ammo": (GRID_PICKUP_AMMO, PALETTE_PICKUP, (10, 10)),
+    # M10：棍母滾木投射物（24x12）
+    "projectile_void_log": (GRID_PROJECTILE_VOID_LOG, PALETTE_VOID_LOG, (24, 12)),
 }
 
 # 預渲染霓虹子彈規格：(形狀, 尺寸, 主霓虹色, 白芯色)

@@ -205,6 +205,11 @@ class Bullet:
         clear_bullet_radius: float = 0.0,
         bounces_left: int = 0,
         trick_card: str = "",
+        is_void_log: bool = False,
+        wall_bounces_left: int = 0,
+        stun_duration: float = 0.0,
+        knockback: float = 110.0,
+        spin_angle: float = 0.0,
     ) -> None:
         self.x = float(x)
         self.y = float(y)
@@ -231,6 +236,11 @@ class Bullet:
         self.clear_bullet_radius = float(clear_bullet_radius)
         self.bounces_left = int(bounces_left)
         self.trick_card = str(trick_card)
+        self.is_void_log = bool(is_void_log)
+        self.wall_bounces_left = int(wall_bounces_left)
+        self.stun_duration = float(stun_duration)
+        self.knockback = float(knockback)
+        self.spin_angle = float(spin_angle)
         self.hit_ids: set[int] = set()
 
     @property
@@ -252,9 +262,33 @@ class Bullet:
             self.alive = False
             return False
 
-        self.x += self.vx * dt
-        self.y += self.vy * dt
+        if self.is_void_log:
+            self.spin_angle = (self.spin_angle + dt * 540.0) % 360.0
+
+        dx = self.vx * dt
+        dy = self.vy * dt
+        old_x, old_y = self.x, self.y
+        self.x += dx
+        self.y += dy
         if is_solid_rect(self.rect):
+            if self.is_void_log and self.wall_bounces_left > 0:
+                self.x, self.y = old_x + dx, old_y
+                hit_x = is_solid_rect(self.rect)
+                self.x, self.y = old_x, old_y + dy
+                hit_y = is_solid_rect(self.rect)
+                self.x, self.y = old_x, old_y
+                if hit_x:
+                    self.vx = -self.vx
+                if hit_y:
+                    self.vy = -self.vy
+                if not hit_x and not hit_y:
+                    self.vx = -self.vx
+                    self.vy = -self.vy
+                self.x += self.vx * dt * 0.5
+                self.y += self.vy * dt * 0.5
+                self.wall_bounces_left -= 1
+                self.hit_ids.clear()
+                return False
             self.alive = False
             return True
         return False
@@ -295,6 +329,12 @@ class Bullet:
             return
         sx = int(round(self.x - cam_x))
         sy = int(round(self.y - cam_y))
+        if self.is_void_log:
+            log_surf = sprites.get(self.sprite_name)
+            angle_deg = -math.degrees(math.atan2(self.vy, self.vx))
+            rotated = pygame.transform.rotate(log_surf, angle_deg)
+            surf.blit(rotated, rotated.get_rect(center=(sx, sy)))
+            return
         if self.wine_cup:
             cup_col = {
                 "water": COLORS["wine_water"],
@@ -567,6 +607,13 @@ class Player:
         self.bamboo_slips_angle: float = 0.0
         self.bamboo_slips_count: int = 0
         self.bamboo_slip_hit_cd: dict[int, float] = {}
+        # M10：棍母（不可觀測 / 透明人 / 偷襲）狀態
+        self.stealth_timer: float = 0.0
+        self.still_timer: float = 0.0
+        self.post_dash_ghost_timer: float = 0.0
+        self.last_visible_pos: tuple[float, float] = (self.x, self.y)
+        self.flicker_timer: float = 0.0
+        self.last_ambush_triggered: bool = False
 
     @property
     def rect(self) -> pygame.Rect:
@@ -701,6 +748,17 @@ class Player:
     @property
     def is_invincible(self) -> bool:
         return self.dash_timer > 0.0 or self.hurt_iframes > 0.0
+
+    @property
+    def is_stealthed(self) -> bool:
+        return self.stealth_timer > 0.0
+
+    @property
+    def is_transparent_passive(self) -> bool:
+        if self.char_id != "gunmu":
+            return False
+        delay = float(self.char_cfg.get("ghost_still_delay", 1.0))
+        return self.still_timer >= delay or self.post_dash_ghost_timer > 0.0
 
     @property
     def dash_cooldown_max(self) -> float:
@@ -862,6 +920,33 @@ class Player:
             ]
             return True, bats
 
+        if self.skill_id == "void_log":
+            self.skill_buff_timer = float(self.char_cfg.get("skill_duration", 2.2))
+            self.stealth_timer = float(self.char_cfg.get("stealth_duration", 1.2))
+            self.last_visible_pos = (self.x, self.y)
+            spd = float(self.char_cfg.get("log_speed", 210.0))
+            dmg = self.get_effective_damage(int(self.char_cfg.get("log_damage", 8)))
+            dx = math.cos(self.aim_angle)
+            dy = math.sin(self.aim_angle)
+            log_bullet = Bullet(
+                x=self.x + dx * 10.0,
+                y=self.y + dy * 10.0,
+                vx=dx * spd,
+                vy=dy * spd,
+                damage=dmg,
+                radius=7.0,
+                sprite_name="projectile_void_log",
+                from_player=True,
+                lifetime=2.4,
+                pierce=999,
+                clear_bullet_radius=14.0,
+                is_void_log=True,
+                wall_bounces_left=int(self.char_cfg.get("log_bounces", 1)),
+                stun_duration=float(self.char_cfg.get("log_stun", 0.5)),
+                knockback=float(self.char_cfg.get("log_knockback", 140.0)),
+            )
+            return True, [log_bullet]
+
         return False, []
 
     def try_attack(self) -> tuple[list[Bullet], SlashFX | None, str | None]:
@@ -874,7 +959,16 @@ class Player:
         cd = float(cfg["cooldown"]) / max(0.1, self.effective_fire_rate_mult)
         eff_dmg = self.get_effective_damage(int(cfg["damage"]))
 
+        def _consume_ambush(base_d: int) -> int:
+            if self.stealth_timer > 0.0:
+                self.stealth_timer = 0.0
+                self.last_ambush_triggered = True
+                mult = float(self.char_cfg.get("ambush_damage_mult", 1.60))
+                return max(1, int(round(base_d * mult)))
+            return base_d
+
         if cfg["is_melee"]:
+            eff_dmg = _consume_ambush(eff_dmg)
             self.weapon_cooldowns[wid] = cd
             self.attack_cooldown = max(cd, self.switch_lock_timer)
             self.recoil_timer = 0.09
@@ -953,7 +1047,7 @@ class Player:
             if self.extra_bullets > 0:
                 vectors = pattern_fan(dx, dy, speed, count=1 + self.extra_bullets, total_angle_deg=min(48.0, 7.0 * (1 + self.extra_bullets)))
             pierce_val = 2 if trick == "breakthrough" else 0
-            eff_cup_dmg = self.get_effective_damage(base_cup_dmg)
+            eff_cup_dmg = _consume_ambush(self.get_effective_damage(base_cup_dmg))
             bullets = [
                 Bullet(
                     x=muzzle_x,
@@ -996,7 +1090,7 @@ class Player:
             self.attack_cooldown = max(cd, self.switch_lock_timer)
             self.recoil_timer = 0.06
             base_g_dmg = CONFUCIUS_YI_DAMAGE if glyph == "yi" else int(cfg["damage"])
-            eff_g_dmg = self.get_effective_damage(base_g_dmg)
+            eff_g_dmg = _consume_ambush(self.get_effective_damage(base_g_dmg))
             sh_mult = CONFUCIUS_YI_SHIELD_MULT if glyph == "yi" else 1.0
             cr_mult = CONFUCIUS_XIN_CRIT_MULT if glyph == "xin" else 1.0
             clr_rad = CONFUCIUS_LI_CLEAR_RADIUS if glyph == "li" else 0.0
@@ -1041,6 +1135,7 @@ class Player:
                 self.start_reload()
             return [], None, None
 
+        eff_dmg = _consume_ambush(eff_dmg)
         self.ammo[wid] -= 1
         self.weapon_cooldowns[wid] = cd
         self.attack_cooldown = max(cd, self.switch_lock_timer)
@@ -1168,7 +1263,9 @@ class Player:
 
         self.time_since_hurt = 0.0
         self._shield_regen_timer = 0.0
-        self.hurt_iframes = PLAYER_HURT_IFRAMES
+        self.hurt_iframes = PLAYER_HURT_IFRAMES + (
+            float(self.char_cfg.get("extra_invuln", 0.3)) if self.char_id == "gunmu" else 0.0
+        )
         self.hit_flash_timer = HIT_FLASH_DURATION
 
         remaining = amount
@@ -1206,6 +1303,12 @@ class Player:
             self.skill_cooldown_timer = max(0.0, self.skill_cooldown_timer - dt)
         if self.skill_buff_timer > 0.0:
             self.skill_buff_timer = max(0.0, self.skill_buff_timer - dt)
+        if self.stealth_timer > 0.0:
+            self.stealth_timer = max(0.0, self.stealth_timer - dt)
+        if self.post_dash_ghost_timer > 0.0:
+            self.post_dash_ghost_timer = max(0.0, self.post_dash_ghost_timer - dt)
+        if self.char_id == "gunmu":
+            self.flicker_timer += dt
         if self.weapon_cooldowns:
             self.weapon_cooldowns = {
                 w: v - dt for w, v in self.weapon_cooldowns.items() if v - dt > 0.0
@@ -1275,6 +1378,8 @@ class Player:
             self.is_moving = True
             if self.dash_timer <= 0.0:
                 self.skill_dash_active = False
+                if self.char_id == "gunmu":
+                    self.post_dash_ghost_timer = float(self.char_cfg.get("ghost_dash_grace", 0.4))
         else:
             mag = math.hypot(move_x, move_y)
             if mag > 1e-4:
@@ -1296,8 +1401,10 @@ class Player:
 
         if self.is_moving:
             self.anim_time += dt * 8.0
+            self.still_timer = 0.0
         else:
             self.anim_time = 0.0
+            self.still_timer += dt
 
         return reload_finished
 
@@ -1311,10 +1418,23 @@ class Player:
         sx = int(round(self.x - cam_x))
         sy = int(round(self.y - cam_y))
 
-        shadow_rect = pygame.Rect(sx - 5, sy + 4, 10, 4)
-        pygame.draw.ellipse(surf, COLORS["shadow"], shadow_rect)
+        # 棍母偶爾閃爍消失 1-2 幀（純視覺詭異感）
+        is_gunmu = self.char_id == "gunmu"
+        gunmu_flicker_hide = (
+            is_gunmu
+            and not self.is_stealthed
+            and self.hit_flash_timer <= 0.0
+            and int(self.flicker_timer * 60.0) % 137 in (0, 1)
+        )
 
-        if self.is_moving:
+        if not self.is_stealthed:
+            shadow_rect = pygame.Rect(sx - 5, sy + 4, 10, 4)
+            pygame.draw.ellipse(surf, COLORS["shadow"], shadow_rect)
+
+        if is_gunmu:
+            frame = int(self.anim_time) % 2 if self.is_moving else (int(self.flicker_timer * 2.5) % 2)
+            sprite_name = f"player_gunmu_{frame}"
+        elif self.is_moving:
             frame = int(self.anim_time) % 2
             sprite_name = f"player_walk_{frame}"
         else:
@@ -1326,7 +1446,7 @@ class Player:
             flip=self.facing_left,
             flash=flash,
         )
-        if not flash:
+        if not flash and not is_gunmu:
             cache_key = (sprite_name, self.facing_left)
             cached = self._tint_cache.get(cache_key)
             if cached is None:
@@ -1343,7 +1463,37 @@ class Player:
             surf.blit(aura, (sx - c, sy - c))
 
         body_rect = body_surf.get_rect(center=(sx, sy - 2))
-        surf.blit(body_surf, body_rect)
+        if self.is_stealthed:
+            # 不可觀測：褪成半透明虛線空心框
+            ghost_surf = body_surf.copy()
+            ghost_surf.set_alpha(48)
+            surf.blit(ghost_surf, body_rect)
+            accent = self.char_cfg.get("accent_color", (182, 198, 214))
+            dash_surf = pygame.Surface((16, 18), pygame.SRCALPHA)
+            col_a = (*accent, 145)
+            for dx_p in (0, 4, 8, 12):
+                pygame.draw.line(dash_surf, col_a, (dx_p, 0), (min(15, dx_p + 1), 0), 1)
+                pygame.draw.line(dash_surf, col_a, (dx_p, 17), (min(15, dx_p + 1), 17), 1)
+            for dy_p in (2, 6, 10, 14):
+                pygame.draw.line(dash_surf, col_a, (0, dy_p), (0, min(17, dy_p + 1)), 1)
+                pygame.draw.line(dash_surf, col_a, (15, dy_p), (15, min(17, dy_p + 1)), 1)
+            surf.blit(dash_surf, (sx - 8, sy - 11))
+        elif not gunmu_flicker_hide:
+            if self.is_transparent_passive:
+                ghost_surf = body_surf.copy()
+                ghost_surf.set_alpha(135)
+                surf.blit(ghost_surf, body_rect)
+            else:
+                surf.blit(body_surf, body_rect)
+
+        # 棍母頭頂極小像素 '?'
+        if is_gunmu and not gunmu_flicker_hide:
+            qc = (224, 236, 248) if not self.is_stealthed else (182, 198, 214)
+            qx, qy = sx - 1, sy - 16
+            for px_off, py_off in ((0, 0), (1, 0), (2, 1), (1, 2), (1, 4)):
+                surf.set_at((qx + px_off, qy + py_off), qc) if (
+                    0 <= qx + px_off < surf.get_width() and 0 <= qy + py_off < surf.get_height()
+                ) else None
 
         # 手持武器
         weapon_sprite_name = f"weapon_{self.weapon_id}"
@@ -1498,6 +1648,7 @@ class Enemy:
         player_x: float,
         player_y: float,
         is_solid_rect: SolidCheck,
+        target_visible: bool = True,
     ) -> list[Bullet]:
         """更新敵人 AI 與位移，回傳本幀新發射的敵方子彈列表。"""
         if not self.alive:
@@ -1522,6 +1673,19 @@ class Enemy:
             self.kb_vx *= kb_drag
             self.kb_vy *= kb_drag
             self.anim_time += dt * 2.5
+            return []
+
+        if not target_visible:
+            # 目標不可觀測：短暫丟失仇恨、停止鎖定射擊並緩慢衰減擊退
+            self.vx = 0.0
+            self.vy = 0.0
+            if self.enemy_type == "charger" and self.charge_state != "dash":
+                self.charge_state = "chase"
+            kb_drag = max(0.0, 1.0 - 11.0 * dt)
+            _move_with_slide(self, self.kb_vx * dt, self.kb_vy * dt, is_solid_rect)
+            self.kb_vx *= kb_drag
+            self.kb_vy *= kb_drag
+            self.anim_time += dt * 2.0
             return []
 
         dx = player_x - self.x

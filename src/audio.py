@@ -26,6 +26,7 @@ SOUND_NAMES: tuple[str, ...] = (
     "wine_clink",
     "wine_splash",
     "guqin_pluck",
+    "door_creak",
 )
 
 
@@ -379,6 +380,12 @@ class SoundManager:
         pluck = self._noise(0.025, volume=0.22, alpha_start=0.55, alpha_end=0.2, attack=0.001, decay_curve=3.2)
         return _mix(body, harmonic, pluck)
 
+    def _make_door_creak(self) -> list[float]:
+        # 極簡短促低頻木門縫聲（棍母彩蛋音效）
+        creak = self._tone(132.0, 96.0, 0.22, wave="sawtooth", volume=0.28, attack=0.018, decay_curve=1.8, vibrato_hz=19.0, vibrato_depth=14.0, quant_bits=6)
+        scrape = self._noise(0.18, volume=0.16, alpha_start=0.25, alpha_end=0.08, attack=0.015, decay_curve=2.0)
+        return _mix(creak, scrape)
+
     def _build_all_sounds(self) -> None:
         """預先合成並快取所有音效物件。"""
         builders: dict[str, Callable[[], list[float]]] = {
@@ -399,6 +406,7 @@ class SoundManager:
             "wine_clink": self._make_wine_clink,
             "wine_splash": self._make_wine_splash,
             "guqin_pluck": self._make_guqin_pluck,
+            "door_creak": self._make_door_creak,
         }
 
         for name, builder in builders.items():

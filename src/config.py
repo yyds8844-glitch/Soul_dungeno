@@ -194,7 +194,7 @@ PERK_MAX_LEVEL = 4
 PERK_COST_POOL_CHANCE = 0.25
 
 # M7：可選角色數值表（共用 Player 類別 + Q 主動技能）
-CHARACTER_ORDER: tuple[str, ...] = ("knight", "ranger", "vampire")
+CHARACTER_ORDER: tuple[str, ...] = ("knight", "ranger", "vampire", "gunmu")
 
 CHARACTERS: dict[str, dict[str, Any]] = {
     "knight": {
@@ -247,6 +247,35 @@ CHARACTERS: dict[str, dict[str, Any]] = {
         "bat_lifetime": 3.2,
         "accent_color": (255, 76, 128),
         "tint_color": (255, 146, 186),
+    },
+    "gunmu": {
+        "id": "gunmu",
+        "name": "棍母",
+        "max_hp": 18,
+        "max_shield": 6,
+        "unlock_cost": 100,
+        "skill_id": "void_log",
+        "skill_name": "滾木·不可觀測",
+        "skill_desc": "不存在1.2s+滾木反彈",
+        "skill_cooldown": 10.0,
+        "skill_duration": 2.2,
+        "stealth_duration": 1.2,
+        "ambush_damage_mult": 1.60,
+        "log_damage": 8,
+        "log_stun": 0.5,
+        "log_length": 24,
+        "log_speed": 210.0,
+        "log_bounces": 1,
+        "log_knockback": 140.0,
+        "ghost_still_delay": 1.0,
+        "ghost_dash_grace": 0.4,
+        "ghost_miss_chance": 0.15,
+        "extra_invuln": 0.3,
+        "reward_log_chance": 0.18,
+        "reward_log_delay": 0.8,
+        "reward_log_coins": 8,
+        "accent_color": (182, 198, 214),
+        "tint_color": (182, 198, 214),
     },
 }
 
