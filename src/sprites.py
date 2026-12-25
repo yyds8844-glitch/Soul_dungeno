@@ -11,7 +11,7 @@ ColorRGBA = tuple[int, int, int, int]
 Palette = Mapping[str, ColorRGB | ColorRGBA | None]
 
 # ==============================================================================
-# 調色盤定義（經典深灰藍地牢石磚 ＋ 高對比霓虹亮色）
+# 調色盤定義（經典深灰藍地牢石磚 ＋ 高對比霓虹亮色 ＋ 冰霜／熔岩多生態）
 # ==============================================================================
 PALETTE_PLAYER: dict[str, ColorRGB] = {
     "k": (14, 18, 28),     # 外框深墨
@@ -35,6 +35,12 @@ PALETTE_WEAPON: dict[str, ColorRGB] = {
     "r": (178, 26, 56),    # 吸血鬼刀暗紅
     "b": (255, 68, 108),   # 吸血鬼刀血光
     "x": (110, 18, 38),    # 吸血鬼刀深血影
+    "p": (174, 88, 255),   # 虛空／靈魂紫光
+    "c": (108, 246, 255),  # 靈魂青焰
+    "f": (255, 108, 186),  # 法姆粉紅酒液
+    "h": (255, 102, 46),   # 地獄烈焰酒
+    "m": (222, 198, 128),  # 竹簡棕黃
+    "t": (132, 102, 54),   # 竹簡深邊
 }
 
 PALETTE_CHARGER: dict[str, ColorRGB] = {
@@ -125,6 +131,120 @@ PALETTE_PICKUP: dict[str, ColorRGB] = {
     "y": (255, 238, 134),  # 金幣亮黃
     "m": (164, 114, 26),   # 金幣暗金
     "w": (255, 255, 255),  # 高光白
+    "e": (96, 224, 128),   # 彈藥箱霓虹綠
+    "d": (46, 122, 68),    # 彈藥箱暗綠
+}
+
+# --- 2F 冰霜洞窟調色盤 ---
+PALETTE_FROST_DUNGEON: dict[str, ColorRGB] = {
+    "0": (14, 28, 50),     # 深冰裂縫
+    "1": (20, 42, 70),     # 暗冰磚
+    "2": (28, 58, 94),     # 中冰面
+    "3": (44, 86, 128),    # 冰面反光
+    "4": (118, 180, 218),  # 薄雪層
+    "5": (182, 230, 252),  # 亮積雪／冰錐
+    "6": (232, 250, 255),  # 雪頂高光
+    "7": (34, 72, 114),    # 冰岩暗面
+    "8": (62, 128, 186),   # 冰柱暗稜
+    "9": (136, 216, 250),  # 冰柱亮稜
+}
+
+PALETTE_FROST_CHARGER: dict[str, ColorRGB] = {
+    "k": (12, 22, 42),     # 深藍墨框
+    "w": (228, 246, 255),  # 雪白毛皮
+    "l": (166, 216, 246),  # 冰藍毛皮中色
+    "d": (86, 138, 184),   # 冰影暗部
+    "c": (108, 234, 255),  # 銳利冰角／冰爪
+    "e": (255, 86, 152),   # 高對比赤紅眼
+    "b": (42, 82, 128),    # 暗冰腹甲
+}
+
+PALETTE_FROST_SHOOTER: dict[str, ColorRGB] = {
+    "k": (12, 22, 42),     # 外框
+    "i": (146, 228, 255),  # 冰晶尖盔亮面
+    "w": (232, 252, 255),  # 冰晶高光
+    "b": (52, 118, 186),   # 寒冰斗篷亮藍
+    "d": (28, 64, 118),    # 斗篷深藍
+    "f": (184, 224, 244),  # 霜白面甲
+    "e": (96, 255, 240),   # 霓虹冰青眼
+}
+
+PALETTE_FROST_SPREADER: dict[str, ColorRGB] = {
+    "k": (12, 22, 42),     # 外框
+    "w": (236, 252, 255),  # 冰冠高光
+    "c": (108, 236, 255),  # 冰靈青光
+    "b": (58, 146, 218),   # 冰袍中藍
+    "d": (26, 62, 116),    # 寒霧深藍
+    "v": (16, 30, 62),     # 兜帽內影
+    "e": (255, 240, 120),  # 亮黃法瞳
+    "p": (196, 134, 255),  # 冰晶浮球紫光
+}
+
+PALETTE_BOSS_FROST: dict[str, ColorRGB] = {
+    "k": (10, 20, 40),     # 深藍墨框
+    "w": (234, 252, 255),  # 冰晶極亮光
+    "i": (152, 228, 255),  # 冰甲亮面
+    "m": (82, 162, 222),   # 冰甲中藍
+    "d": (38, 84, 140),    # 冰甲暗部
+    "v": (20, 42, 76),     # 面甲內影
+    "c": (64, 242, 255),   # 冰核青光
+    "p": (224, 96, 255),   # 狂暴紫電光
+    "e": (255, 246, 180),  # 眼芯高光
+}
+
+# --- 3F 熔岩遺跡調色盤 ---
+PALETTE_MAGMA_DUNGEON: dict[str, ColorRGB] = {
+    "0": (18, 10, 14),     # 焦黑石縫
+    "1": (30, 18, 22),     # 暗玄武岩
+    "2": (42, 25, 30),     # 中玄武岩
+    "3": (62, 38, 42),     # 岩面高光
+    "4": (92, 56, 56),     # 焦岩亮脊
+    "5": (156, 38, 18),    # 深紅熔岩邊
+    "6": (238, 86, 26),    # 炙熱岩漿橘
+    "7": (255, 168, 46),   # 烈焰黃橘
+    "8": (255, 236, 126),  # 白熱岩漿芯
+}
+
+PALETTE_MAGMA_CHARGER: dict[str, ColorRGB] = {
+    "k": (20, 8, 12),      # 焦黑外框
+    "o": (66, 38, 42),     # 黑曜石甲
+    "d": (40, 22, 26),     # 暗岩影
+    "h": (104, 62, 62),    # 岩脊亮邊
+    "r": (236, 68, 24),    # 熔岩裂脈紅
+    "f": (255, 152, 38),   # 烈焰橘
+    "y": (255, 236, 112),  # 灼黃魔眼／角尖
+}
+
+PALETTE_MAGMA_SHOOTER: dict[str, ColorRGB] = {
+    "k": (20, 8, 12),      # 外框
+    "r": (204, 52, 36),    # 炎魔赤膚
+    "l": (248, 108, 52),   # 赤膚亮面
+    "d": (118, 26, 24),    # 赤膚暗部
+    "o": (52, 28, 32),     # 焦黑護肩／魔角
+    "f": (255, 148, 38),   # 胸口火核橘
+    "y": (255, 232, 92),   # 烈焰黃眼
+    "w": (255, 248, 198),  # 白熱眼芯
+}
+
+PALETTE_MAGMA_SPREADER: dict[str, ColorRGB] = {
+    "k": (20, 8, 12),      # 外框
+    "o": (58, 32, 38),     # 焦黑祭司袍
+    "d": (32, 16, 22),     # 袍影
+    "r": (212, 48, 26),    # 緋紅飾帶
+    "f": (255, 134, 34),   # 火焰冠／浮火球
+    "y": (255, 236, 110),  # 烈焰雙眼／火芯
+    "v": (20, 10, 16),     # 兜帽深影
+}
+
+PALETTE_BOSS_MAGMA: dict[str, ColorRGB] = {
+    "k": (18, 7, 10),      # 焦黑外框
+    "h": (114, 70, 68),    # 黑曜石亮稜
+    "o": (72, 42, 46),     # 黑曜石中灰紅
+    "d": (40, 22, 28),     # 黑曜石暗影
+    "r": (224, 54, 20),    # 深紅熔岩
+    "f": (255, 136, 34),   # 烈焰橘
+    "y": (255, 226, 94),   # 熔爐金黃
+    "w": (255, 250, 204),  # 白熱核心
 }
 
 # ==============================================================================
@@ -657,6 +777,685 @@ GRID_PICKUP_COIN: tuple[str, ...] = (
     "..kkkkkk..",
 )
 
+GRID_PICKUP_AMMO: tuple[str, ...] = (
+    "..kkkkkk..",
+    ".keeeeeek.",
+    "kewyyyywek",
+    "kewyggydek",
+    "kegggggdek",
+    "keddddddek",
+    "kegyyyydek",
+    "keddddddek",
+    ".kddddddk.",
+    "..kkkkkk..",
+)
+
+GRID_CRATE: tuple[str, ...] = (
+    "kkkkkkkkkkkkkkkk",
+    "kllllllllllllllk",
+    "klwwwwwwwwwwwwdk",
+    "klwddwwwwwwddwdk",
+    "klwwddwwwwddwwdk",
+    "klwwwddwwddwwwdk",
+    "klwwwwddddwwwwdk",
+    "klwwwwwwwwwwwwdk",
+    "klwwwwddddwwwwdk",
+    "klwwwddwwddwwwdk",
+    "klwwddwwwwddwwdk",
+    "klwddwwwwwwddwdk",
+    "klwwwwwwwwwwwwdk",
+    "kddddddddddddddk",
+    "kddddddddddddddk",
+    "kkkkkkkkkkkkkkkk",
+)
+
+GRID_TILE_PILLAR: tuple[str, ...] = (
+    "0077777777777700",
+    "0777777777777770",
+    "0755555555555570",
+    "0755577557755560",
+    "0755555555555560",
+    "0755655555565560",
+    "0755655555565560",
+    "0755655555565560",
+    "0755655555565560",
+    "0755555555555560",
+    "0755566666655560",
+    "0666666666666660",
+    "0666666666666660",
+    "0066666666666600",
+    "0000000000000000",
+    "0000000000000000",
+)
+
+GRID_WEAPON_SOUL_REAPER: tuple[str, ...] = (
+    "........kkkkkk..",
+    "......kkcccccck.",
+    ".....kcwwppppppk",
+    "....kccwpppppppk",
+    "....kcwppkkkpppk",
+    ".....kkpk..kkpk.",
+    "......kpk...kk..",
+    ".....kppk.......",
+    "....kddk........",
+    "...kddk.........",
+    "..kddk..........",
+    ".kddk...........",
+    "kggk............",
+    "kggk............",
+    "kkk.............",
+    "................",
+)
+
+GRID_WEAPON_VOID_PULSE: tuple[str, ...] = (
+    "................",
+    "................",
+    "................",
+    "......kkkkkk....",
+    ".kkkkkkkkkkkkkk.",
+    "kppwwwwccccccppk",
+    "kppddddppppppkkk",
+    "kddppppddddsk...",
+    ".kkddkdkddk.....",
+    "..kppk.kddk.....",
+    "..kkkk..kdk.....",
+    "........kkk.....",
+    "................",
+    "................",
+    "................",
+    "................",
+)
+
+GRID_WEAPON_FAMS_WINE: tuple[str, ...] = (
+    "................",
+    ".........kkkkkk.",
+    "........kyyyyyyk",
+    ".......kywffffyk",
+    ".......kywfhffyk",
+    ".......kyffhhfyk",
+    "........kyffyyk.",
+    ".........kkyyk..",
+    "..........kyk...",
+    "..........kyk...",
+    "......k...kyk...",
+    ".....kyk..kyk...",
+    "....kkkk.kyyyk..",
+    "........kyyyyyk.",
+    "........kkkkkkk.",
+    "................",
+)
+
+GRID_WEAPON_ANALECTS_OF_CONFUCIUS: tuple[str, ...] = (
+    "................",
+    "................",
+    "..kkkkkkkkkkkk..",
+    ".kymtmmtmmtmmwk.",
+    ".kymrmmtmmrmmwk.",
+    ".kymtmmtmmtmmwk.",
+    ".kymtmmrmmtmmwk.",
+    ".kymtmmtmmtmmwk.",
+    ".kymrrmtmmtmmwk.",
+    ".kymtmmtmmrrmwk.",
+    ".kymtmmtmmtmmwk.",
+    ".kymrmmtmmtmmwk.",
+    ".kymtmmtmmtmmwk.",
+    "..kkkkkkkkkkkk..",
+    "................",
+    "................",
+)
+
+# ==============================================================================
+# 2F 冰霜洞窟：瓦片（16x16）、原創小怪（16x16 x 2 幀）、冰霜巨像（32x32 + 拳）
+# ==============================================================================
+GRID_FROST_FLOOR_0: tuple[str, ...] = (
+    "0000000000000000",
+    "0222222002222220",
+    "0222232002223320",
+    "0222332002233220",
+    "0223322002332220",
+    "0222221002222210",
+    "0111111001111110",
+    "0000000000000000",
+    "2220022222200222",
+    "2320022223200232",
+    "3320022233200332",
+    "2220022332200222",
+    "2220023322200222",
+    "2210022222100221",
+    "1110011111100111",
+    "0000000000000000",
+)
+
+GRID_FROST_FLOOR_1: tuple[str, ...] = (
+    "0000000000000000",
+    "0665542002222220",
+    "0655442002223220",
+    "0544222002203220",
+    "0422222002220220",
+    "0222221002222010",
+    "0111111001111110",
+    "0000000000000000",
+    "2220022222200456",
+    "2220022032200455",
+    "2220022203200244",
+    "2220022220200222",
+    "2220022202200222",
+    "2210022222100221",
+    "1110011111100111",
+    "0000000000000000",
+)
+
+GRID_FROST_WALL: tuple[str, ...] = (
+    "0666666666666660",
+    "6555555555555556",
+    "5555565555655555",
+    "4445554444554444",
+    "0444440444440440",
+    "7777777777777777",
+    "7256577565775657",
+    "7256527565275657",
+    "7225227565225627",
+    "7125217252122527",
+    "7115117252111517",
+    "7111117151111117",
+    "7111117111111117",
+    "1111111111111111",
+    "0111111111111110",
+    "0000000000000000",
+)
+
+GRID_FROST_PILLAR: tuple[str, ...] = (
+    "0222222002222220",
+    "2222220602222222",
+    "2222209680222222",
+    "2222099688022222",
+    "2220969688802222",
+    "2220999688802222",
+    "2220999688802222",
+    "2220969688802222",
+    "2220999688802222",
+    "2220999688802222",
+    "2204999688840222",
+    "2055499688455022",
+    "2045549684554022",
+    "2200444044400222",
+    "2222000000022222",
+    "0000000000000000",
+)
+
+GRID_FROST_CHARGER_0: tuple[str, ...] = (
+    "................",
+    "..k..........k..",
+    ".kck..kkkk..kck.",
+    ".kcckkwwwwkkcck.",
+    "..kckwwwwwwkck..",
+    "..kwwkwwwwkwwk..",
+    ".kwwwkekkekwwwk.",
+    ".kwwlwwwwwwlwwk.",
+    "kwwllbbbbbbllwwk",
+    "kclllkwwwwkllclk",
+    "kckllddddddllkck",
+    ".kkddllllllddkk.",
+    "...kddk..kddk...",
+    "...kck....kck...",
+    "...kkk....kkk...",
+    "................",
+)
+
+GRID_FROST_CHARGER_1: tuple[str, ...] = (
+    "................",
+    "................",
+    ".k............k.",
+    "kck...kkkk...kck",
+    "kcckkkwwwwkkkcck",
+    ".kckwwwwwwwwkck.",
+    "kwwwkkekkekkwwwk",
+    "kwwllwwwwwwllwwk",
+    "kclllbbbbbblllck",
+    "kckllkwwwwkllkck",
+    ".kkddddddddddkk.",
+    "..kddllllllddk..",
+    "..kddk....kddk..",
+    ".kck........kck.",
+    ".kkk........kkk.",
+    "................",
+)
+
+GRID_FROST_SHOOTER_0: tuple[str, ...] = (
+    ".......kk.......",
+    "......kwwk......",
+    ".....kwiwik.....",
+    "....kwiibiwk....",
+    "...kwiikkkiiwk..",
+    "...kifkeekfik...",
+    "...kiffffffik...",
+    "....kkbbbbkk....",
+    "..kkbbbbbbbbkk..",
+    ".kbbdbbbbbbdwbk.",
+    ".kddkddddddkddk.",
+    "..kkdbbbbbbdik..",
+    "...kddddddddk...",
+    "....kdk..kdk....",
+    "....kkk..kkk....",
+    "................",
+)
+
+GRID_FROST_SHOOTER_1: tuple[str, ...] = (
+    "................",
+    ".......kk.......",
+    "......kwwk......",
+    ".....kwiwik.....",
+    "....kwiibiwk....",
+    "...kwiikkkiiwk..",
+    "...kifkeekfik...",
+    "...kiffffffik...",
+    "..kkbbbbbbbbkk..",
+    ".kbbdbbbbbbdwbk.",
+    ".kddkddddddkddk.",
+    "..kkdbbbbbbdik..",
+    "...kddddddddk...",
+    "...kdk....kdk...",
+    "...kkk....kkk...",
+    "................",
+)
+
+GRID_FROST_SPREADER_0: tuple[str, ...] = (
+    "....k..kk..k....",
+    "...kwkkwwkkwk...",
+    "...kccwwwwcck...",
+    "..kccvvvvvvcck..",
+    "..kcvvevvevvck..",
+    "..kcvvvvvvvvck..",
+    "...kccbbbbcck...",
+    ".kk.kbbbbbbk.kk.",
+    "kppkbbccccbbkppk",
+    ".kk.kbbccbbk.kk.",
+    "...kdbbbbbbdk...",
+    "...kddbbbbddk...",
+    "...kd.kddk.dk...",
+    "......k..k......",
+    "................",
+    "................",
+)
+
+GRID_FROST_SPREADER_1: tuple[str, ...] = (
+    "................",
+    "....k..kk..k....",
+    "...kwkkwwkkwk...",
+    "...kccwwwwcck...",
+    "..kccvvvvvvcck..",
+    "..kcvvevvevvck..",
+    "..kcvvvvvvvvck..",
+    ".kk.kccbbcck.kk.",
+    "kppkbbbbbbbbkppk",
+    "kppkbbccccbbkppk",
+    ".kk.kdbbbbdk.kk.",
+    "...kddbbbbddk...",
+    "..kdd.kddk.ddk..",
+    "..kk...kk...kk..",
+    "................",
+    "................",
+)
+
+GRID_BOSS_FROST_0: tuple[str, ...] = (
+    "..............kkkk..............",
+    ".............kwwwwk.............",
+    "......kk....kwiiiiwk....kk......",
+    ".....kwwk...kwimmiwk...kwwk.....",
+    "....kwiiwk.kwimmmmiwk.kwiiwk....",
+    "....kwimwikkwimmmmiwkkwimwik....",
+    "...kwimmmiwkiiiiiiiiwkimmmiwk...",
+    "...kwimmmmiwkkkkkkkkwimmmmiwk...",
+    "....kddmmmikvvvvvvvvkimmdddk....",
+    "...kkiiimmmkvccccccvkmmmiiikk...",
+    "..kwwiiimmmkvecvvcevkmmmiiiwwk..",
+    ".kwiiiiimmmkvvvvvvvvkmmiiiiiwwk.",
+    "kwiiimmmmmmmkkkkkkkkmmmmmmmiiiwk",
+    "kwimmmmmmmmmddddddddmmmmmmmmmmik",
+    "kimmddmmmmmmimmiimmimmmmmmddmmik",
+    "kdddddmmmmikkkkkkkkkkimmmmdddddk",
+    ".kddddmmmmikcccccccckimmmmddddk.",
+    ".kddddmmmiikccwwwwcckiimmmddddk.",
+    "..kdddmmmiikccwccwcckiimmmdddk..",
+    "..kdddmmmiikccwwwwcckiimmmdddk..",
+    "...kddmmmmikcccccccckimmmmddk...",
+    "...kddmmmmikkkkkkkkkkimmmmddk...",
+    "....kddmmmmmmmiiiimmmmmmmddk....",
+    ".....kddmmmmmmddddmmmmmmddk.....",
+    "......kddmmmmmddddmmmmmddk......",
+    ".......kddmmmmddddmmmmddk.......",
+    "........kddmmmddddmmmddk........",
+    ".........kddmmddddmmddk.........",
+    "..........kddmddddmddk..........",
+    "...........kddddddddk...........",
+    "............kddiiddk............",
+    ".............kkkkkk.............",
+)
+
+GRID_BOSS_FROST_1: tuple[str, ...] = (
+    ".............kkkkkk.............",
+    "............kwwwwwwk............",
+    ".....kk....kwiiiiiiwk....kk.....",
+    "....kwwk...kwimmmmiwk...kwwk....",
+    "...kwiiwk.kwimmmmmmiwk.kwiiwk...",
+    "...kwimwikkwimmmmmmiwkkwimwik...",
+    "..kwimmmiwkiiiiiiiiiiwkimmmiwk..",
+    "...kwimmmmiwkkkkkkkkwimmmmiwk...",
+    "....kddmmmikvvvvvvvvkimmdddk....",
+    "...kkiiimmmkvppppppvkmmmiiikk...",
+    "..kwwiiimmmkvepvvpevkmmmiiiwwk..",
+    ".kwiiiiimmmkvvvvvvvvkmmiiiiiwwk.",
+    "kwiiimmmmmmmkkkkkkkkmmmmmmmiiiwk",
+    "kwimmmppmmmmddddddddmmmmppmmmmik",
+    "kimmppmmmmmmimmiimmimmmmmmppmmik",
+    "kdddddmmmmikkkkkkkkkkimmmmdddddk",
+    ".kddddmmmmikppppppppkimmmmddddk.",
+    ".kddddmmmiikppwwwwppkiimmmddddk.",
+    "..kdddmmmiikppwppwppkiimmmdddk..",
+    "..kdddmmmiikppwwwwppkiimmmdddk..",
+    "...kddmmmmikppppppppkimmmmddk...",
+    "...kddmmmmikkkkkkkkkkimmmmddk...",
+    "....kddmmmmmmmpippmmmmmmmddk....",
+    ".....kddmmmmmmppppmmmmmmddk.....",
+    "......kddmmmmmddddmmmmmddk......",
+    ".......kddmmmmddddmmmmddk.......",
+    "........kddmmmddddmmmddk........",
+    ".........kddmmddddmmddk.........",
+    "..........kddmddddmddk..........",
+    "...........kddddddddk...........",
+    "............kddppddk............",
+    ".............kkkkkk.............",
+)
+
+GRID_BOSS_FROST_FIST: tuple[str, ...] = (
+    "..kkkkkk..",
+    ".kwwiiiik.",
+    "kwiiimmmik",
+    "kwiimmmddk",
+    "kwiimmmddk",
+    "kwimmmdddk",
+    ".kimmdddk.",
+    "..kmmddk..",
+    "...kddk...",
+    "....kk....",
+)
+
+# ==============================================================================
+# 3F 熔岩遺跡：瓦片（16x16）、原創小怪（16x16 x 2 幀）、熔岩領主（32x32 + 拳）
+# ==============================================================================
+GRID_MAGMA_FLOOR_0: tuple[str, ...] = (
+    "0000000000000000",
+    "0322222003222220",
+    "0222221002222210",
+    "0221221002221210",
+    "0222221002222210",
+    "0211111002111110",
+    "0111111001111110",
+    "0000000000000000",
+    "3220032222200322",
+    "2210022222100222",
+    "2210022122100221",
+    "2210022222100221",
+    "2210022222100221",
+    "1110011111100111",
+    "1110011111100111",
+    "0000000000000000",
+)
+
+GRID_MAGMA_FLOOR_1: tuple[str, ...] = (
+    "0000000000000000",
+    "0322222003222220",
+    "0256521002222210",
+    "0225675002221210",
+    "0222568652222210",
+    "0211156765111110",
+    "0111115651111110",
+    "0000000500000000",
+    "3220032565200322",
+    "2210022256750222",
+    "2210022125685221",
+    "2210022222565221",
+    "2210022222151221",
+    "1110011111100111",
+    "1110011111100111",
+    "0000000000000000",
+)
+
+GRID_MAGMA_WALL: tuple[str, ...] = (
+    "0000000000000000",
+    "0444444444444440",
+    "0333333333333330",
+    "0322222322222230",
+    "5667766776677665",
+    "0222225785222220",
+    "0222225675222220",
+    "0223225675223220",
+    "0222225665222220",
+    "0111115665111110",
+    "0222225675222220",
+    "0222225665222220",
+    "0212225565222120",
+    "0111110550111110",
+    "0111110000111110",
+    "0000000000000000",
+)
+
+GRID_MAGMA_PILLAR: tuple[str, ...] = (
+    "0222206006022220",
+    "2222067667602222",
+    "2220678778760222",
+    "2220678888760222",
+    "2204444444444022",
+    "2203333333333022",
+    "2203222565222022",
+    "2203225676522022",
+    "2203225686522022",
+    "2203225676522022",
+    "2202222565221022",
+    "2202222555221022",
+    "2201111111111022",
+    "2200111111110022",
+    "2220000000000222",
+    "0000000000000000",
+)
+
+GRID_MAGMA_CHARGER_0: tuple[str, ...] = (
+    "................",
+    ".ky..........yk.",
+    ".kfk..kkkk..kfk.",
+    "..krkkooookkrk..",
+    "..krohhooohork..",
+    ".kooorkkkrkoook.",
+    ".koorkyookyrook.",
+    "kooooorffroooook",
+    "kdooorfyyfrooodk",
+    "kddoorrrrrrooddk",
+    ".kdddoooooodddk.",
+    "..kdddk..kdddk..",
+    "..kdrk....krdk..",
+    "..kfk......kfk..",
+    "..kkk......kkk..",
+    "................",
+)
+
+GRID_MAGMA_CHARGER_1: tuple[str, ...] = (
+    "................",
+    "................",
+    "ky............yk",
+    "kfk...kkkk...kfk",
+    ".krkkkoooookkrk.",
+    ".krohhoooohhork.",
+    "kooorkkrrkkoook.",
+    "koorkyoooykroook",
+    "kdooorfyyfrooodk",
+    "kddoorrrrrrooddk",
+    ".kddddooooooddk.",
+    "..kddk....kddk..",
+    ".kdrk......krdk.",
+    ".kfk........kfk.",
+    ".kkk........kkk.",
+    "................",
+)
+
+GRID_MAGMA_SHOOTER_0: tuple[str, ...] = (
+    "................",
+    "..kk........kk..",
+    ".kook.kkkk.kook.",
+    "..kookllllkook..",
+    "...kllrllrllk...",
+    "..kllkkyykkllk..",
+    "..krlkywwyklrk..",
+    "...krrrrrrrrk...",
+    "..koodrrrrdook..",
+    ".koodrrffrrdook.",
+    ".kddkrrffrrkddk.",
+    "..kkddddddddkk..",
+    "...kddk..kddk...",
+    "...krk....krk...",
+    "...kkk....kkk...",
+    "................",
+)
+
+GRID_MAGMA_SHOOTER_1: tuple[str, ...] = (
+    "................",
+    "................",
+    ".kk..........kk.",
+    "kook..kkkk..kook",
+    ".kookllllllkook.",
+    "..kllkkyykkllk..",
+    "..krlkywwyklrk..",
+    "...krrrrrrrrk...",
+    ".kooddrrrrddook.",
+    ".koodrrffrrdook.",
+    ".kddkrrffrrkddk.",
+    "..kkddddddddkk..",
+    "..kddk....kddk..",
+    "..krk......krk..",
+    "..kkk......kkk..",
+    "................",
+)
+
+GRID_MAGMA_SPREADER_0: tuple[str, ...] = (
+    ".....k.kk.k.....",
+    "....kfkffkfk....",
+    "....kffyyffk....",
+    "...koorrrrook...",
+    "..koovvvvvvook..",
+    "..kovvyvvyvvok..",
+    "..kovvvvvvvvok..",
+    "...kooorroook...",
+    ".kk.koooooook.kk",
+    "kfykooorroookfyk",
+    ".kk.kddrrddk.kk.",
+    "...kddooooddk...",
+    "...kddkddkddk...",
+    "...kkk.kk.kkk...",
+    "................",
+    "................",
+)
+
+GRID_MAGMA_SPREADER_1: tuple[str, ...] = (
+    "......k..k......",
+    "....kfkffkfk....",
+    "...kffyyyyffk...",
+    "...koorrrrook...",
+    "..koovvvvvvook..",
+    "..kovvyvvyvvok..",
+    "..kovvvvvvvvok..",
+    ".kk.koorrook.kk.",
+    "kfykoooooookfyk.",
+    "kfykooorroookfyk",
+    ".kk.kddrrddk.kk.",
+    "...kddooooddk...",
+    "..kdddkddkdddk..",
+    "..kkkk.kk.kkkk..",
+    "................",
+    "................",
+)
+
+GRID_BOSS_MAGMA_0: tuple[str, ...] = (
+    ".kk..........................kk.",
+    "kffk........................kffk",
+    "kofk........................kfok",
+    ".kook......................kook.",
+    "..kook.......kkkkkk.......kook..",
+    "...koook...kkhhhhhhkk...koook...",
+    "....koook.khoooooooohk.koook....",
+    ".....koookkoooooooooookoook.....",
+    "......kkkkoddddddddddokkkk......",
+    ".....kooooodkkyddyykdoooook.....",
+    "....koooooodkyyddyykdooooook....",
+    "...khhhoooooddddddddoooohhhk....",
+    "..khhoooorooddddddddoorooohhk...",
+    ".khhooooorfoooooooooofroooohhk..",
+    "khhooooooookkkkkkkkkkooooooohhk.",
+    "koooooooddokrrrrrrrrkddoooooook.",
+    "koodddddodokrrffffrrkododddddook",
+    "koodddddodokrfyyyyfrkododddddook",
+    ".kddddddodokrfywwyfrkododdddddk.",
+    ".kddddddodokrfyyyyfrkododdddddk.",
+    "..kdddddddokrrffffrrkodddddddk..",
+    "..kdddoooookrrrrrrrrkooooodddk..",
+    "...kddooooookkkkkkkkooooooddk...",
+    "....kddooooooorrrroooooooddk....",
+    ".....kddooooorffffroooooddk.....",
+    "......kkkkkrrfyyyyfrrkkkkk......",
+    ".......krrffyywwwwyyffrrk.......",
+    "........krrffyrrrryffrrk........",
+    ".........krffk.kk.kffrk.........",
+    "..........krfk....kfrk..........",
+    "...........kk......kk...........",
+    "................................",
+)
+
+GRID_BOSS_MAGMA_1: tuple[str, ...] = (
+    "kyyk........................kyyk",
+    "kwwk........................kwwk",
+    "kffk........................kffk",
+    ".kofk......................kfok.",
+    "..kook.......kkkkkk.......kook..",
+    "...koook...kkhhhhhhkk...koook...",
+    "....koook.khoooooooohk.koook....",
+    ".....koookkoooooooooookoook.....",
+    "......kkkkoddddddddddokkkk......",
+    ".....kooooodkkwddwwkdoooook.....",
+    "....koooooodkwwddwwkdooooook....",
+    "...khhhoooooddddddddoooohhhk....",
+    "..khhooooyfooddddddddoofyoohhk..",
+    ".khhooooyffoooooooooooffyoohhk..",
+    "khhooooooookkkkkkkkkkooooooohhk.",
+    "koooooooddokffffffffkddoooooook.",
+    "koodddddodokffyyyyffkododddddook",
+    "koodddddodokfywwwwyfkododddddook",
+    ".kddddddodokfywwwwyfkododdddddk.",
+    ".kddddddodokffyyyyffkododdddddk.",
+    "..kdddddddokrrffffrrkodddddddk..",
+    "..kdddoooookrrrrrrrrkooooodddk..",
+    "...kddooooookkkkkkkkooooooddk...",
+    "....kddooooooorffrooooooooddk...",
+    ".....kddooooorfyyfroooooddk.....",
+    "......kkkkkrrfywwyfrrkkkkk......",
+    ".......krrffyywwwwyyffrrk.......",
+    ".......krrffyyrrrrffyyrrk.......",
+    "........krffk..kk..kffrk........",
+    ".........krfk......kfrk.........",
+    "..........kk........kk..........",
+    "................................",
+)
+
+GRID_BOSS_MAGMA_FIST: tuple[str, ...] = (
+    "..kkkkkk..",
+    ".khoooohk.",
+    "kooorfrook",
+    "koorfyfrok",
+    "koorfyfrok",
+    "koddrfrddk",
+    ".kddddddk.",
+    "..kddddk..",
+    "...kkkk...",
+    "..........",
+)
+
 # ==============================================================================
 # 統一精靈規格註冊表：(字元矩陣, 調色盤, 預期寬高)
 # ==============================================================================
@@ -665,27 +1464,64 @@ SPRITE_SPECS: dict[str, tuple[tuple[str, ...], Palette, tuple[int, int]]] = {
     "player_idle": (GRID_PLAYER_IDLE, PALETTE_PLAYER, (16, 16)),
     "player_walk_0": (GRID_PLAYER_WALK_0, PALETTE_PLAYER, (16, 16)),
     "player_walk_1": (GRID_PLAYER_WALK_1, PALETTE_PLAYER, (16, 16)),
-    # 4 把手持武器
+    # 4 把手持武器 + 2 把 Boss 專屬武器
     "weapon_pistol": (GRID_WEAPON_PISTOL, PALETTE_WEAPON, (16, 16)),
     "weapon_rifle": (GRID_WEAPON_RIFLE, PALETTE_WEAPON, (16, 16)),
     "weapon_shotgun": (GRID_WEAPON_SHOTGUN, PALETTE_WEAPON, (16, 16)),
     "weapon_vampire_blade": (GRID_WEAPON_VAMPIRE_BLADE, PALETTE_WEAPON, (16, 16)),
-    # 3 種小怪（各 2 幀）
+    "weapon_soul_reaper": (GRID_WEAPON_SOUL_REAPER, PALETTE_WEAPON, (16, 16)),
+    "weapon_void_pulse": (GRID_WEAPON_VOID_PULSE, PALETTE_WEAPON, (16, 16)),
+    "weapon_fams_wine": (GRID_WEAPON_FAMS_WINE, PALETTE_WEAPON, (16, 16)),
+    "weapon_analects_of_confucius": (GRID_WEAPON_ANALECTS_OF_CONFUCIUS, PALETTE_WEAPON, (16, 16)),
+    # 1F 深暗地牢 3 種小怪（各 2 幀）
     "enemy_charger_0": (GRID_ENEMY_CHARGER_0, PALETTE_CHARGER, (16, 16)),
     "enemy_charger_1": (GRID_ENEMY_CHARGER_1, PALETTE_CHARGER, (16, 16)),
     "enemy_shooter_0": (GRID_ENEMY_SHOOTER_0, PALETTE_SHOOTER, (16, 16)),
     "enemy_shooter_1": (GRID_ENEMY_SHOOTER_1, PALETTE_SHOOTER, (16, 16)),
     "enemy_spreader_0": (GRID_ENEMY_SPREADER_0, PALETTE_SPREADER, (16, 16)),
     "enemy_spreader_1": (GRID_ENEMY_SPREADER_1, PALETTE_SPREADER, (16, 16)),
-    # Boss（32x32 地牢領主，2 幀）
+    # 2F 冰霜洞窟 3 種專屬小怪（各 2 幀）
+    "frost_enemy_charger_0": (GRID_FROST_CHARGER_0, PALETTE_FROST_CHARGER, (16, 16)),
+    "frost_enemy_charger_1": (GRID_FROST_CHARGER_1, PALETTE_FROST_CHARGER, (16, 16)),
+    "frost_enemy_shooter_0": (GRID_FROST_SHOOTER_0, PALETTE_FROST_SHOOTER, (16, 16)),
+    "frost_enemy_shooter_1": (GRID_FROST_SHOOTER_1, PALETTE_FROST_SHOOTER, (16, 16)),
+    "frost_enemy_spreader_0": (GRID_FROST_SPREADER_0, PALETTE_FROST_SPREADER, (16, 16)),
+    "frost_enemy_spreader_1": (GRID_FROST_SPREADER_1, PALETTE_FROST_SPREADER, (16, 16)),
+    # 3F 熔岩遺跡 3 種專屬小怪（各 2 幀）
+    "magma_enemy_charger_0": (GRID_MAGMA_CHARGER_0, PALETTE_MAGMA_CHARGER, (16, 16)),
+    "magma_enemy_charger_1": (GRID_MAGMA_CHARGER_1, PALETTE_MAGMA_CHARGER, (16, 16)),
+    "magma_enemy_shooter_0": (GRID_MAGMA_SHOOTER_0, PALETTE_MAGMA_SHOOTER, (16, 16)),
+    "magma_enemy_shooter_1": (GRID_MAGMA_SHOOTER_1, PALETTE_MAGMA_SHOOTER, (16, 16)),
+    "magma_enemy_spreader_0": (GRID_MAGMA_SPREADER_0, PALETTE_MAGMA_SPREADER, (16, 16)),
+    "magma_enemy_spreader_1": (GRID_MAGMA_SPREADER_1, PALETTE_MAGMA_SPREADER, (16, 16)),
+    # 三層 Boss（32x32 各 2 幀 ＋ 浮空巨拳 10x10）
     "boss_0": (GRID_BOSS_0, PALETTE_BOSS, (32, 32)),
     "boss_1": (GRID_BOSS_1, PALETTE_BOSS, (32, 32)),
-    # 場景磚塊與互動物件（16x16）
+    "boss_frost_0": (GRID_BOSS_FROST_0, PALETTE_BOSS_FROST, (32, 32)),
+    "boss_frost_1": (GRID_BOSS_FROST_1, PALETTE_BOSS_FROST, (32, 32)),
+    "boss_frost_fist": (GRID_BOSS_FROST_FIST, PALETTE_BOSS_FROST, (10, 10)),
+    "boss_magma_0": (GRID_BOSS_MAGMA_0, PALETTE_BOSS_MAGMA, (32, 32)),
+    "boss_magma_1": (GRID_BOSS_MAGMA_1, PALETTE_BOSS_MAGMA, (32, 32)),
+    "boss_magma_fist": (GRID_BOSS_MAGMA_FIST, PALETTE_BOSS_MAGMA, (10, 10)),
+    # 1F 場景磚塊與互動物件（16x16）
     "tile_floor_0": (GRID_TILE_FLOOR_0, PALETTE_DUNGEON, (16, 16)),
     "tile_floor_1": (GRID_TILE_FLOOR_1, PALETTE_DUNGEON, (16, 16)),
     "tile_wall": (GRID_TILE_WALL, PALETTE_DUNGEON, (16, 16)),
     "tile_door_locked": (GRID_TILE_DOOR_LOCKED, PALETTE_DUNGEON, (16, 16)),
     "tile_door_open": (GRID_TILE_DOOR_OPEN, PALETTE_DUNGEON, (16, 16)),
+    "tile_pillar": (GRID_TILE_PILLAR, PALETTE_DUNGEON, (16, 16)),
+    # 2F 冰霜洞窟場景磚塊（16x16）
+    "frost_tile_floor_0": (GRID_FROST_FLOOR_0, PALETTE_FROST_DUNGEON, (16, 16)),
+    "frost_tile_floor_1": (GRID_FROST_FLOOR_1, PALETTE_FROST_DUNGEON, (16, 16)),
+    "frost_tile_wall": (GRID_FROST_WALL, PALETTE_FROST_DUNGEON, (16, 16)),
+    "frost_tile_pillar": (GRID_FROST_PILLAR, PALETTE_FROST_DUNGEON, (16, 16)),
+    # 3F 熔岩遺跡場景磚塊（16x16）
+    "magma_tile_floor_0": (GRID_MAGMA_FLOOR_0, PALETTE_MAGMA_DUNGEON, (16, 16)),
+    "magma_tile_floor_1": (GRID_MAGMA_FLOOR_1, PALETTE_MAGMA_DUNGEON, (16, 16)),
+    "magma_tile_wall": (GRID_MAGMA_WALL, PALETTE_MAGMA_DUNGEON, (16, 16)),
+    "magma_tile_pillar": (GRID_MAGMA_PILLAR, PALETTE_MAGMA_DUNGEON, (16, 16)),
+    # 共用互動物件
+    "crate": (GRID_CRATE, PALETTE_CHEST, (16, 16)),
     "chest_closed": (GRID_CHEST_CLOSED, PALETTE_CHEST, (16, 16)),
     "chest_open": (GRID_CHEST_OPEN, PALETTE_CHEST, (16, 16)),
     "portal_0": (GRID_PORTAL_0, PALETTE_PORTAL, (16, 16)),
@@ -694,6 +1530,7 @@ SPRITE_SPECS: dict[str, tuple[tuple[str, ...], Palette, tuple[int, int]]] = {
     "pickup_hp": (GRID_PICKUP_HP, PALETTE_PICKUP, (10, 10)),
     "pickup_shield": (GRID_PICKUP_SHIELD, PALETTE_PICKUP, (10, 10)),
     "pickup_coin": (GRID_PICKUP_COIN, PALETTE_PICKUP, (10, 10)),
+    "pickup_ammo": (GRID_PICKUP_AMMO, PALETTE_PICKUP, (10, 10)),
 }
 
 # 預渲染霓虹子彈規格：(形狀, 尺寸, 主霓虹色, 白芯色)
@@ -702,11 +1539,19 @@ BULLET_SPECS: dict[str, tuple[str, int, ColorRGB, ColorRGB]] = {
     "bullet_pistol": ("orb", 10, (92, 242, 255), (255, 255, 255)),
     "bullet_rifle": ("diamond", 10, (255, 232, 78), (255, 255, 255)),
     "bullet_shotgun": ("orb", 10, (255, 148, 56), (255, 255, 255)),
+    "bullet_void_pulse": ("diamond", 12, (174, 88, 255), (242, 255, 255)),
+    "bullet_fams_wine": ("orb", 12, (255, 108, 186), (255, 232, 168)),
+    "bullet_analects_of_confucius": ("diamond", 12, (255, 212, 94), (255, 250, 224)),
     "bullet_enemy_red": ("orb", 12, (255, 76, 86), (255, 244, 246)),
     "bullet_enemy_purple": ("diamond", 12, (226, 78, 255), (255, 246, 255)),
     "bullet_boss_ring": ("orb", 14, (192, 84, 255), (255, 248, 255)),
     "bullet_boss_fan": ("diamond", 14, (255, 60, 128), (255, 244, 248)),
     "bullet_boss_spiral": ("diamond", 14, (58, 255, 198), (246, 255, 252)),
+    # 2F / 3F 生態 Boss 專屬霓虹彈幕
+    "bullet_boss_frost_fan": ("diamond", 12, (104, 232, 255), (244, 255, 255)),
+    "bullet_boss_frost_shard": ("diamond", 10, (164, 244, 255), (255, 255, 255)),
+    "bullet_boss_magma_orb": ("orb", 12, (255, 118, 42), (255, 246, 170)),
+    "bullet_boss_magma_fire": ("diamond", 12, (255, 72, 38), (255, 240, 150)),
 }
 
 
@@ -871,7 +1716,7 @@ class SpriteManager:
             flipped = _maybe_convert_alpha(pygame.transform.flip(surf, True, False))
             self._flipped[name] = flipped
 
-            if not name.startswith(("tile_", "bullet_")):
+            if not name.startswith(("tile_", "bullet_")) and "_tile_" not in name:
                 flashed = make_flash_surface(surf)
                 self._flashed[name] = flashed
                 self._flipped_flashed[name] = _maybe_convert_alpha(

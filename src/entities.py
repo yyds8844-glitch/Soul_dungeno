@@ -9,8 +9,16 @@ from typing import Any, Callable
 import pygame
 
 from src.config import (
+    AMMO_DROP_FLOOR_SCALE,
+    AMMO_PICKUP_PULL_RADIUS,
+    BOSS_CFG,
     BULLET_MAX_LIFETIME,
+    CHARACTERS,
+    COIN_PICKUP_PULL_RADIUS,
+    COIN_PICKUP_PULL_SPEED,
     COLORS,
+    CRATE_HITBOX_SIZE,
+    CRATE_HP,
     ENEMIES,
     HIT_FLASH_DURATION,
     PARTICLE_MAX_COUNT,
@@ -22,18 +30,46 @@ from src.config import (
     PLAYER_HURT_IFRAMES,
     PLAYER_MAX_HP,
     PLAYER_MAX_SHIELD,
+    PLAYER_MIN_MAX_HP,
     PLAYER_SHIELD_REGEN_DELAY,
     PLAYER_SHIELD_REGEN_INTERVAL,
     PLAYER_SPEED,
     SLASH_DURATION,
+    WEAPON_MIN_MAG_SIZE,
     WEAPON_ORDER,
+    CONFUCIUS_GLYPH_CHARS,
+    CONFUCIUS_GLYPH_COLORS,
+    CONFUCIUS_GLYPHS,
+    CONFUCIUS_LI_CLEAR_RADIUS,
+    CONFUCIUS_SLIP_BASE_COUNT,
+    CONFUCIUS_SLIP_DURATION,
+    CONFUCIUS_SLIP_ORBIT_RADIUS,
+    CONFUCIUS_WENGU_MAX_STACKS,
+    CONFUCIUS_XIN_BOUNCE_RANGE,
+    CONFUCIUS_XIN_CRIT_MULT,
+    CONFUCIUS_YI_DAMAGE,
+    CONFUCIUS_YI_SHIELD_MULT,
+    CONFUCIUS_ZHI_TURN_RATE,
     WEAPONS,
+    WINE_BOSS_DRUNK_THRESHOLD,
+    WINE_CUP_LABELS,
+    WINE_CUP_TYPES,
+    WINE_DRUNK_DISPLAY_CAP,
+    WINE_ENEMY_DRUNK_THRESHOLD,
+    WINE_HELL_DAMAGE,
+    WINE_HELL_DRUNK_HIT,
+    WINE_OVERDRUNK_COOLDOWN,
+    WINE_PUKEY_DAMAGE,
+    WINE_PUKEY_DRUNK_HIT,
+    WINE_RESET_SHOT_CHANCE,
+    WINE_STUN_DURATION,
+    WINE_TRICK_CARDS,
+    WINE_WATER_DAMAGE,
     check_melee_arc,
     pattern_aimed,
     pattern_fan,
     pattern_ring,
     pattern_spiral,
-    BOSS_CFG,
 )
 from src.sprites import SpriteBank
 
@@ -153,6 +189,21 @@ class Bullet:
         sprite_name: str,
         from_player: bool,
         lifetime: float = BULLET_MAX_LIFETIME,
+        homing: bool = False,
+        turn_rate: float = 0.0,
+        heal_on_hit: int = 0,
+        custom_color: tuple[int, int, int] | None = None,
+        pierce: int = 0,
+        slow_ratio: float = 1.0,
+        slow_duration: float = 0.0,
+        wine_cup: str = "",
+        drunk_add: int = 0,
+        glyph: str = "",
+        shield_mult: float = 1.0,
+        crit_mult: float = 1.0,
+        clear_bullet_radius: float = 0.0,
+        bounces_left: int = 0,
+        trick_card: str = "",
     ) -> None:
         self.x = float(x)
         self.y = float(y)
@@ -164,6 +215,22 @@ class Bullet:
         self.from_player = from_player
         self.life = lifetime
         self.alive = True
+        self.homing = homing
+        self.turn_rate = float(turn_rate)
+        self.heal_on_hit = int(heal_on_hit)
+        self.custom_color = custom_color
+        self.pierce = int(pierce)
+        self.slow_ratio = float(slow_ratio)
+        self.slow_duration = float(slow_duration)
+        self.wine_cup = str(wine_cup)
+        self.drunk_add = int(drunk_add)
+        self.glyph = str(glyph)
+        self.shield_mult = float(shield_mult)
+        self.crit_mult = float(crit_mult)
+        self.clear_bullet_radius = float(clear_bullet_radius)
+        self.bounces_left = int(bounces_left)
+        self.trick_card = str(trick_card)
+        self.hit_ids: set[int] = set()
 
     @property
     def rect(self) -> pygame.Rect:
@@ -191,6 +258,31 @@ class Bullet:
             return True
         return False
 
+    def update_homing(
+        self,
+        dt: float,
+        targets: list[tuple[float, float]],
+        is_solid_rect: SolidCheck,
+    ) -> bool:
+        """追蹤最近存活目標並平滑轉向（撞牆／石柱銷毀）。"""
+        if self.homing and targets:
+            tx, ty = min(
+                targets,
+                key=lambda pt: (pt[0] - self.x) ** 2 + (pt[1] - self.y) ** 2,
+            )
+            spd = math.hypot(self.vx, self.vy) or 1.0
+            cur_ang = math.atan2(self.vy, self.vx)
+            target_ang = math.atan2(ty - self.y, tx - self.x)
+            diff = (target_ang - cur_ang + math.pi) % math.tau - math.pi
+            max_turn = self.turn_rate * dt
+            if abs(diff) <= max_turn:
+                new_ang = target_ang
+            else:
+                new_ang = cur_ang + (max_turn if diff > 0.0 else -max_turn)
+            self.vx = math.cos(new_ang) * spd
+            self.vy = math.sin(new_ang) * spd
+        return self.update(dt, is_solid_rect)
+
     def draw(
         self,
         surf: pygame.Surface,
@@ -202,6 +294,52 @@ class Bullet:
             return
         sx = int(round(self.x - cam_x))
         sy = int(round(self.y - cam_y))
+        if self.wine_cup:
+            cup_col = {
+                "water": COLORS["wine_water"],
+                "hell": COLORS["wine_hell"],
+                "pukey": COLORS["pukey_pink"],
+            }.get(self.wine_cup, COLORS["wine_gold"])
+            r_out = max(3, int(round(self.radius)))
+            pygame.draw.circle(surf, cup_col, (sx, sy), r_out)
+            pygame.draw.circle(surf, COLORS["wine_gold"], (sx, sy), max(1, r_out - 2))
+            pygame.draw.circle(surf, (255, 255, 255), (sx - 1, sy - 1), 1)
+            return
+        if self.glyph:
+            g_col = CONFUCIUS_GLYPH_COLORS.get(self.glyph, COLORS["text_gold"])
+            r_out = max(4, int(round(self.radius)))
+            pygame.draw.circle(surf, g_col, (sx, sy), r_out + 1)
+            pygame.draw.circle(surf, (24, 20, 32), (sx, sy), max(2, r_out - 1))
+            pygame.draw.circle(surf, (255, 248, 210), (sx, sy), max(1, r_out - 2), 1)
+            if self.glyph == "ren":
+                pygame.draw.line(surf, g_col, (sx - 2, sy), (sx + 2, sy), 1)
+                pygame.draw.line(surf, g_col, (sx, sy - 2), (sx, sy + 2), 1)
+            elif self.glyph == "yi":
+                pygame.draw.polygon(surf, g_col, [(sx, sy - 3), (sx + 3, sy), (sx, sy + 3), (sx - 3, sy)], 1)
+            elif self.glyph == "li":
+                pygame.draw.circle(surf, g_col, (sx, sy), 2, 1)
+            elif self.glyph == "zhi":
+                pygame.draw.circle(surf, g_col, (sx, sy), 2)
+            else:
+                pygame.draw.line(surf, g_col, (sx - 2, sy - 2), (sx + 2, sy + 2), 1)
+                pygame.draw.line(surf, g_col, (sx - 2, sy + 2), (sx + 2, sy - 2), 1)
+            return
+        if self.sprite_name == "bullet_blood_bat" or self.custom_color is not None:
+            col = self.custom_color or COLORS["slash_edge"]
+            # 血之蝙蝠飛彈：小翅 + 血紅核心
+            pygame.draw.polygon(
+                surf,
+                col,
+                [(sx - 5, sy - 2), (sx - 1, sy), (sx - 5, sy + 2)],
+            )
+            pygame.draw.polygon(
+                surf,
+                col,
+                [(sx + 5, sy - 2), (sx + 1, sy), (sx + 5, sy + 2)],
+            )
+            pygame.draw.circle(surf, col, (sx, sy), 3)
+            pygame.draw.circle(surf, COLORS["slash_core"], (sx, sy), 1)
+            return
         b_surf = sprites.get(self.sprite_name)
         rect = b_surf.get_rect(center=(sx, sy))
         surf.blit(b_surf, rect)
@@ -324,10 +462,19 @@ class SlashFX:
 # ==============================================================================
 # 玩家
 # ==============================================================================
-class Player:
-    """玩家角色：移動、牆壁軸分離碰撞、瞄準、衝刺、護盾回復與 4 把武器攻擊。"""
+def tint_surface(surf: pygame.Surface, color: tuple[int, int, int]) -> pygame.Surface:
+    """以 RGB 相乘為角色精靈套用輕量外觀色調（白 (255,255,255) 直接回傳）。"""
+    if color == (255, 255, 255):
+        return surf
+    tinted = surf.copy()
+    tinted.fill((*color, 255), special_flags=pygame.BLEND_RGBA_MULT)
+    return tinted
 
-    def __init__(self, x: float, y: float) -> None:
+
+class Player:
+    """玩家角色：移動、牆壁軸分離碰撞、瞄準、衝刺、護盾回復、4 把武器與 Q 主動技。"""
+
+    def __init__(self, x: float, y: float, char_id: str = "knight") -> None:
         self.x = float(x)
         self.y = float(y)
         self.vx = 0.0
@@ -336,15 +483,31 @@ class Player:
         self.hitbox_w = PLAYER_HITBOX_W
         self.hitbox_h = PLAYER_HITBOX_H
 
+        # 角色設定（M7）
+        if char_id not in CHARACTERS:
+            char_id = "knight"
+        self.char_id = char_id
+        self.char_cfg = CHARACTERS[char_id]
+
         # 生命與護盾
-        self.max_hp = PLAYER_MAX_HP
+        self.max_hp = int(self.char_cfg.get("max_hp", PLAYER_MAX_HP))
         self.hp = self.max_hp
-        self.max_shield = PLAYER_MAX_SHIELD
+        self.max_shield = int(self.char_cfg.get("max_shield", PLAYER_MAX_SHIELD))
         self.shield = self.max_shield
         self.time_since_hurt = PLAYER_SHIELD_REGEN_DELAY
         self._shield_regen_timer = 0.0
         self.hurt_iframes = 0.0
         self.hit_flash_timer = 0.0
+
+        # 主動技能（Q）狀態
+        self.skill_id = str(self.char_cfg["skill_id"])
+        self.skill_name = str(self.char_cfg["skill_name"])
+        self.skill_cooldown_max = float(self.char_cfg["skill_cooldown"])
+        self.skill_cooldown_timer = 0.0
+        self.skill_buff_duration = float(self.char_cfg.get("skill_duration", 0.0))
+        self.skill_buff_timer = 0.0
+        self.skill_dash_active = False
+        self._tint_cache: dict[tuple[str, bool], pygame.Surface] = {}
 
         # 移動、朝向與動畫
         self.move_dir_x = 1.0
@@ -361,12 +524,18 @@ class Player:
         self.dash_dir_y = 0.0
         self.dash_cd_mult = 1.0
 
-        # 武器狀態（初始全持有，1-4 / 滾輪切換）
+        # 武器狀態（初始僅持有手槍，最多 4 格，1-4 / 滾輪切換，支援商店／掉落替換）
+        self.owned_weapons: list[str] = ["pistol"]
         self.weapon_index = 0
         self.ammo: dict[str, int] = {
             wid: int(WEAPONS[wid]["mag_size"])
-            for wid in WEAPON_ORDER
+            for wid in self.owned_weapons
             if not WEAPONS[wid]["infinite_mag"]
+        }
+        self.reserve_ammo: dict[str, int] = {
+            wid: int(WEAPONS[wid]["max_reserve"])
+            for wid in self.owned_weapons
+            if not WEAPONS[wid].get("infinite_reserve", True)
         }
         self.reloading = False
         self.reload_timer = 0.0
@@ -375,9 +544,31 @@ class Player:
         self.fire_rate_mult = 1.0
         self.extra_bullets = 0
         self.melee_radius_mult = 1.0
+        self.move_speed_mult = 1.0
+        self.damage_mult = 1.0
+        self.spread_bonus_deg = 0.0
+        self.vampire_heal_bonus = 0
+        self.vampire_chance_bonus = 0.0
+        self.shield_regen_delay_bonus = 0.0
+        self.mag_size_delta = 0
+        self.reserve_mult = 1.0
         self.attack_cooldown = 0.0
         self.recoil_timer = 0.0
         self.perk_counts: dict[str, int] = {}
+        # M9：《法姆的酒》狀態
+        self.wine_cup_queue: list[str] = list(WINE_CUP_TYPES)
+        self.wine_current_cup: str = self.wine_cup_queue[0]
+        self.wine_trick_card: str = ""
+        self.wine_shot_counter: int = 0
+        self.wine_candle_pulse: bool = False
+        self.wine_last_notice: str = ""
+        # M9：《孔子的論語》狀態
+        self.confucius_glyph_idx: int = 0
+        self.wengu_stacks: int = 0
+        self.bamboo_slips_timer: float = 0.0
+        self.bamboo_slips_angle: float = 0.0
+        self.bamboo_slips_count: int = 0
+        self.bamboo_slip_hit_cd: dict[int, float] = {}
 
     @property
     def rect(self) -> pygame.Rect:
@@ -390,11 +581,118 @@ class Player:
 
     @property
     def weapon_id(self) -> str:
-        return WEAPON_ORDER[self.weapon_index]
+        return self.owned_weapons[self.weapon_index]
 
     @property
     def weapon_cfg(self) -> dict[str, Any]:
         return WEAPONS[self.weapon_id]
+
+    @property
+    def total_perks(self) -> int:
+        return sum(self.perk_counts.values())
+
+    def get_mag_size(self, wid: str | None = None) -> int:
+        target = wid or self.weapon_id
+        cfg = WEAPONS[target]
+        if cfg["infinite_mag"] or int(cfg["mag_size"]) <= 0:
+            return 0
+        return max(WEAPON_MIN_MAG_SIZE, int(cfg["mag_size"]) + self.mag_size_delta)
+
+    def get_max_reserve(self, wid: str | None = None) -> int:
+        target = wid or self.weapon_id
+        cfg = WEAPONS[target]
+        if cfg.get("infinite_reserve", True) or int(cfg.get("max_reserve", 0)) <= 0:
+            return 0
+        return max(1, int(round(int(cfg["max_reserve"]) * self.reserve_mult)))
+
+    def get_effective_damage(self, base_damage: int) -> int:
+        return max(1, int(round(base_damage * self.damage_mult)))
+
+    def has_reserve_for_reload(self, wid: str | None = None) -> bool:
+        target = wid or self.weapon_id
+        cfg = WEAPONS[target]
+        if cfg.get("infinite_reserve", True):
+            return True
+        return self.reserve_ammo.get(target, 0) > 0
+
+    def needs_ammo(self) -> bool:
+        for wid in self.owned_weapons:
+            cfg = WEAPONS[wid]
+            if cfg["infinite_mag"] or cfg.get("infinite_reserve", True):
+                continue
+            if self.reserve_ammo.get(wid, 0) < self.get_max_reserve(wid):
+                return True
+        return False
+
+    def add_ammo_pack(self, floor_num: int) -> dict[str, int]:
+        """依樓層縮放補充所有有限備彈武器，回傳 {weapon_id: 實際增加量}。"""
+        scale = 1.0 + AMMO_DROP_FLOOR_SCALE * max(0, int(floor_num) - 1)
+        added: dict[str, int] = {}
+        for wid in self.owned_weapons:
+            cfg = WEAPONS[wid]
+            if cfg["infinite_mag"] or cfg.get("infinite_reserve", True):
+                continue
+            max_res = self.get_max_reserve(wid)
+            cur_res = self.reserve_ammo.get(wid, 0)
+            if cur_res >= max_res:
+                continue
+            b_min = int(cfg.get("ammo_drop_min", 0))
+            b_max = int(cfg.get("ammo_drop_max", 0))
+            cap = int(cfg.get("ammo_drop_cap", max_res))
+            if b_max <= 0:
+                continue
+            gain = min(cap, max(1, int(round(random.randint(b_min, b_max) * scale))))
+            actual = min(max_res - cur_res, gain)
+            if actual > 0:
+                self.reserve_ammo[wid] = cur_res + actual
+                added[wid] = actual
+        return added
+
+    def acquire_weapon(self, new_weapon_id: str, max_slots: int = 4) -> str | None:
+        """取得武器：已持有則直接忽略避免重複與誤覆蓋；未滿 max_slots 追加，滿格才替換當前欄位。"""
+        if new_weapon_id in self.owned_weapons:
+            return None
+        if len(self.owned_weapons) < max_slots:
+            self.owned_weapons.append(new_weapon_id)
+            self.weapon_index = len(self.owned_weapons) - 1
+            self.reloading = False
+            self.reload_timer = 0.0
+            self.reload_duration = 0.0
+            self.attack_cooldown = 0.0
+
+            cfg = WEAPONS[new_weapon_id]
+            if not cfg["infinite_mag"]:
+                self.ammo[new_weapon_id] = self.get_mag_size(new_weapon_id)
+            if not cfg.get("infinite_reserve", True):
+                self.reserve_ammo[new_weapon_id] = self.get_max_reserve(new_weapon_id)
+            return None
+        return self.swap_current_weapon(new_weapon_id)
+
+    def swap_current_weapon(self, new_weapon_id: str) -> str:
+        """以地面武器替換當前手持欄位，回傳被換下的舊武器 ID。"""
+        old_id = self.owned_weapons[self.weapon_index]
+        self.owned_weapons[self.weapon_index] = new_weapon_id
+        self.reloading = False
+        self.reload_timer = 0.0
+        self.reload_duration = 0.0
+        self.attack_cooldown = 0.0
+
+        cfg = WEAPONS[new_weapon_id]
+        if not cfg["infinite_mag"]:
+            mag_cap = self.get_mag_size(new_weapon_id)
+            if new_weapon_id not in self.ammo:
+                self.ammo[new_weapon_id] = mag_cap
+            else:
+                self.ammo[new_weapon_id] = min(self.ammo[new_weapon_id], mag_cap)
+        if not cfg.get("infinite_reserve", True):
+            max_res = self.get_max_reserve(new_weapon_id)
+            if new_weapon_id not in self.reserve_ammo:
+                self.reserve_ammo[new_weapon_id] = max_res
+            else:
+                self.reserve_ammo[new_weapon_id] = min(
+                    self.reserve_ammo[new_weapon_id], max_res
+                )
+        return old_id
 
     @property
     def is_dashing(self) -> bool:
@@ -421,9 +719,16 @@ class Player:
             return 0.0
         return max(0.0, min(1.0, 1.0 - self.reload_timer / self.reload_duration))
 
-    def switch_weapon(self, index: int) -> bool:
+    def switch_weapon(self, index: int, wrap: bool = False) -> bool:
         """切換至指定武器索引；切槍會中斷目前換彈進度。"""
-        target = index % len(WEAPON_ORDER)
+        if not self.owned_weapons:
+            return False
+        if wrap:
+            target = index % len(self.owned_weapons)
+        else:
+            if index < 0 or index >= len(self.owned_weapons):
+                return False
+            target = index
         if target == self.weapon_index:
             return False
         self.weapon_index = target
@@ -436,14 +741,16 @@ class Player:
     def cycle_weapon(self, delta: int) -> bool:
         if delta == 0:
             return False
-        return self.switch_weapon(self.weapon_index + delta)
+        return self.switch_weapon(self.weapon_index + delta, wrap=True)
 
     def start_reload(self) -> bool:
         cfg = self.weapon_cfg
         if cfg["infinite_mag"] or self.reloading:
             return False
         wid = self.weapon_id
-        if self.ammo[wid] >= cfg["mag_size"]:
+        if self.ammo[wid] >= self.get_mag_size(wid):
+            return False
+        if not self.has_reserve_for_reload(wid):
             return False
         self.reloading = True
         self.reload_duration = float(cfg["reload_time"]) * self.reload_time_mult
@@ -466,6 +773,96 @@ class Player:
         self.dash_cooldown_timer = self.dash_cooldown_max
         return True
 
+    @property
+    def skill_ready(self) -> bool:
+        return self.skill_cooldown_timer <= 0.0
+
+    @property
+    def skill_cooldown_progress(self) -> float:
+        if self.skill_cooldown_max <= 0.0:
+            return 1.0
+        return max(0.0, min(1.0, 1.0 - self.skill_cooldown_timer / self.skill_cooldown_max))
+
+    @property
+    def skill_buff_active(self) -> bool:
+        return self.skill_buff_timer > 0.0
+
+    @property
+    def skill_buff_progress(self) -> float:
+        if self.skill_buff_duration <= 0.0:
+            return 0.0
+        return max(0.0, min(1.0, self.skill_buff_timer / self.skill_buff_duration))
+
+    @property
+    def effective_fire_rate_mult(self) -> float:
+        boost = (
+            float(self.char_cfg.get("fire_rate_boost_mult", 1.45))
+            if self.skill_id == "dual_fire" and self.skill_buff_timer > 0.0
+            else 1.0
+        )
+        return self.fire_rate_mult * boost
+
+    def try_activate_skill(self, input_dx: float, input_dy: float) -> tuple[bool, list[Bullet]]:
+        """觸發 Q 主動技能，回傳 (是否成功觸發, 新生成的追蹤飛彈列表)。"""
+        if self.skill_cooldown_timer > 0.0:
+            return False, []
+
+        self.skill_cooldown_timer = self.skill_cooldown_max
+
+        if self.skill_id == "dual_fire":
+            self.skill_buff_timer = self.skill_buff_duration
+            return True, []
+
+        if self.skill_id == "shadow_dash":
+            length = math.hypot(input_dx, input_dy)
+            if length > 1e-4:
+                self.dash_dir_x = input_dx / length
+                self.dash_dir_y = input_dy / length
+            else:
+                self.dash_dir_x = math.cos(self.aim_angle)
+                self.dash_dir_y = math.sin(self.aim_angle)
+            self.dash_timer = self.skill_buff_duration
+            self.skill_dash_active = True
+            self.dash_cooldown_timer = 0.0  # 立即重置 Space 翻滾冷卻
+            return True, []
+
+        if self.skill_id == "blood_bats":
+            count = int(self.char_cfg.get("bat_count", 3))
+            spd = float(self.char_cfg.get("bat_speed", 185.0))
+            dmg = self.get_effective_damage(int(self.char_cfg.get("bat_damage", 6)))
+            heal = int(self.char_cfg.get("bat_heal", 2))
+            turn = float(self.char_cfg.get("bat_turn_rate", 7.5))
+            rad = float(self.char_cfg.get("bat_radius", 3.5))
+            life = float(self.char_cfg.get("bat_lifetime", 3.2))
+            vectors = pattern_fan(
+                math.cos(self.aim_angle),
+                math.sin(self.aim_angle),
+                spd,
+                count=count,
+                total_angle_deg=48.0,
+            )
+            bats = [
+                Bullet(
+                    x=self.x + (vx / spd) * 8.0,
+                    y=self.y + (vy / spd) * 8.0,
+                    vx=vx,
+                    vy=vy,
+                    damage=dmg,
+                    radius=rad,
+                    sprite_name="bullet_blood_bat",
+                    from_player=True,
+                    lifetime=life,
+                    homing=True,
+                    turn_rate=turn,
+                    heal_on_hit=heal,
+                    custom_color=COLORS["slash_edge"],
+                )
+                for vx, vy in vectors
+            ]
+            return True, bats
+
+        return False, []
+
     def try_attack(self) -> tuple[list[Bullet], SlashFX | None, str | None]:
         """嘗試攻擊；回傳 (新子彈列表, 近戰揮砍或 None, 音效名稱或 None)。"""
         if self.reloading or self.attack_cooldown > 0.0:
@@ -473,27 +870,170 @@ class Player:
 
         cfg = self.weapon_cfg
         wid = self.weapon_id
-        cd = float(cfg["cooldown"]) / max(0.1, self.fire_rate_mult)
+        cd = float(cfg["cooldown"]) / max(0.1, self.effective_fire_rate_mult)
+        eff_dmg = self.get_effective_damage(int(cfg["damage"]))
 
         if cfg["is_melee"]:
             self.attack_cooldown = cd
             self.recoil_timer = 0.09
+            base_hc = float(cfg["heal_chance"])
+            base_ha = int(cfg["heal_amount"])
+            heal_chance = min(1.0, base_hc + self.vampire_chance_bonus) if base_hc > 0.0 else 0.0
+            heal_amount = (base_ha + self.vampire_heal_bonus) if base_ha > 0 else 0
             slash = SlashFX(
                 x=self.x,
                 y=self.y,
                 aim_angle=self.aim_angle,
                 radius=float(cfg["melee_radius"]) * self.melee_radius_mult,
                 half_arc_deg=float(cfg["half_arc_deg"]),
-                damage=int(cfg["damage"]),
-                heal_chance=float(cfg["heal_chance"]),
-                heal_amount=int(cfg["heal_amount"]),
+                damage=eff_dmg,
+                heal_chance=heal_chance,
+                heal_amount=heal_amount,
                 duration=float(cfg["slash_duration"]),
             )
             return [], slash, cfg.get("shoot_sfx")
 
-        # 槍械：檢查彈匣
+        # M9 傳說武器：《法姆的酒》
+        if wid == "fams_wine":
+            if self.ammo[wid] <= 0:
+                if self.has_reserve_for_reload(wid):
+                    self.start_reload()
+                return [], None, None
+            cup = self.wine_current_cup if self.wine_current_cup in WINE_CUP_TYPES else random.choice(WINE_CUP_TYPES)
+            trick = self.wine_trick_card
+            self.wine_trick_card = ""
+            if trick == "heaven_hell":
+                cup = "hell"
+            self.wine_last_notice = ""
+            ammo_refund = False
+            if trick == "reset_shot":
+                ammo_refund = True
+                self.wine_last_notice = "戲法：再來一杯！"
+            elif random.random() < WINE_RESET_SHOT_CHANCE:
+                ammo_refund = True
+                self.wine_last_notice = "免費續杯！"
+
+            if not ammo_refund:
+                self.ammo[wid] -= 1
+            self.attack_cooldown = cd * (0.55 if ammo_refund else 1.0)
+            self.recoil_timer = 0.08
+            self.wine_shot_counter += 1
+            if trick == "devil_blessing":
+                self.wine_candle_pulse = True
+                self.wine_last_notice = "惡魔祝酒：蠟燭清彈！"
+
+            # 抽取下一杯，每 3 發隨機抽戲法卡
+            self.wine_current_cup = random.choice(WINE_CUP_TYPES)
+            if self.wine_shot_counter % 3 == 0:
+                self.wine_trick_card = random.choice(WINE_TRICK_CARDS)
+
+            base_cup_dmg = {
+                "water": WINE_WATER_DAMAGE,
+                "hell": WINE_HELL_DAMAGE,
+                "pukey": WINE_PUKEY_DAMAGE,
+            }[cup]
+            if trick == "devil_blessing":
+                base_cup_dmg = int(round(base_cup_dmg * 1.35))
+            drunk_add = {
+                "water": 0,
+                "hell": WINE_HELL_DRUNK_HIT,
+                "pukey": WINE_PUKEY_DRUNK_HIT,
+            }[cup]
+            dx = math.cos(self.aim_angle)
+            dy = math.sin(self.aim_angle)
+            muzzle_x = self.x + dx * 10.0
+            muzzle_y = self.y + dy * 10.0
+            speed = float(cfg["bullet_speed"])
+            spread = float(cfg["spread_deg"]) + self.spread_bonus_deg
+            vectors = pattern_aimed(dx, dy, speed, spread_deg=spread)
+            if self.extra_bullets > 0:
+                vectors = pattern_fan(dx, dy, speed, count=1 + self.extra_bullets, total_angle_deg=min(48.0, 7.0 * (1 + self.extra_bullets)))
+            pierce_val = 2 if trick == "breakthrough" else 0
+            eff_cup_dmg = self.get_effective_damage(base_cup_dmg)
+            bullets = [
+                Bullet(
+                    x=muzzle_x,
+                    y=muzzle_y,
+                    vx=bvx,
+                    vy=bvy,
+                    damage=eff_cup_dmg,
+                    radius=float(cfg["bullet_radius"]) + (1.0 if cup == "hell" else 0.0),
+                    sprite_name="bullet_fams_wine",
+                    from_player=True,
+                    pierce=pierce_val,
+                    wine_cup=cup,
+                    drunk_add=drunk_add,
+                    trick_card=trick,
+                )
+                for bvx, bvy in vectors
+            ]
+            if self.ammo[wid] <= 0 and self.has_reserve_for_reload(wid):
+                self.start_reload()
+            return bullets, None, cfg.get("shoot_sfx")
+
+        # M9 傳說武器：《孔子的論語》
+        if wid == "analects_of_confucius":
+            if self.ammo[wid] <= 0:
+                if self.has_reserve_for_reload(wid):
+                    self.start_reload()
+                return [], None, None
+            glyph = CONFUCIUS_GLYPHS[self.confucius_glyph_idx % len(CONFUCIUS_GLYPHS)]
+            self.confucius_glyph_idx = (self.confucius_glyph_idx + 1) % len(CONFUCIUS_GLYPHS)
+            if glyph == "xin":
+                self.wengu_stacks = min(CONFUCIUS_WENGU_MAX_STACKS, self.wengu_stacks + 1)
+                if self.wengu_stacks >= CONFUCIUS_WENGU_MAX_STACKS:
+                    self.wengu_stacks = 0
+                    self.bamboo_slips_timer = CONFUCIUS_SLIP_DURATION
+                    self.bamboo_slips_count = CONFUCIUS_SLIP_BASE_COUNT + max(0, self.extra_bullets // 2)
+                    self.wine_last_notice = "溫故知新：竹簡護體！"
+
+            self.ammo[wid] -= 1
+            self.attack_cooldown = cd
+            self.recoil_timer = 0.06
+            base_g_dmg = CONFUCIUS_YI_DAMAGE if glyph == "yi" else int(cfg["damage"])
+            eff_g_dmg = self.get_effective_damage(base_g_dmg)
+            sh_mult = CONFUCIUS_YI_SHIELD_MULT if glyph == "yi" else 1.0
+            cr_mult = CONFUCIUS_XIN_CRIT_MULT if glyph == "xin" else 1.0
+            clr_rad = CONFUCIUS_LI_CLEAR_RADIUS if glyph == "li" else 0.0
+            bounces = 1 if glyph == "xin" else 0
+            is_homing = glyph == "zhi"
+            dx = math.cos(self.aim_angle)
+            dy = math.sin(self.aim_angle)
+            muzzle_x = self.x + dx * 10.0
+            muzzle_y = self.y + dy * 10.0
+            speed = float(cfg["bullet_speed"])
+            spread = float(cfg["spread_deg"]) + self.spread_bonus_deg
+            vectors = pattern_aimed(dx, dy, speed, spread_deg=spread)
+            if self.extra_bullets > 0:
+                vectors = pattern_fan(dx, dy, speed, count=1 + self.extra_bullets, total_angle_deg=min(48.0, 6.0 * (1 + self.extra_bullets)))
+            bullets = [
+                Bullet(
+                    x=muzzle_x,
+                    y=muzzle_y,
+                    vx=bvx,
+                    vy=bvy,
+                    damage=eff_g_dmg,
+                    radius=float(cfg["bullet_radius"]),
+                    sprite_name="bullet_analects_of_confucius",
+                    from_player=True,
+                    homing=is_homing,
+                    turn_rate=CONFUCIUS_ZHI_TURN_RATE if is_homing else 0.0,
+                    glyph=glyph,
+                    shield_mult=sh_mult,
+                    crit_mult=cr_mult,
+                    clear_bullet_radius=clr_rad,
+                    bounces_left=bounces,
+                )
+                for bvx, bvy in vectors
+            ]
+            if self.ammo[wid] <= 0 and self.has_reserve_for_reload(wid):
+                self.start_reload()
+            return bullets, None, cfg.get("shoot_sfx")
+
+        # 槍械：檢查彈匣與備彈
         if self.ammo[wid] <= 0:
-            self.start_reload()
+            if self.has_reserve_for_reload(wid):
+                self.start_reload()
             return [], None, None
 
         self.ammo[wid] -= 1
@@ -507,19 +1047,23 @@ class Player:
         speed = float(cfg["bullet_speed"])
         base_count = int(cfg["bullet_count"])
         count = base_count + self.extra_bullets
-        spread = float(cfg["spread_deg"])
+        spread = float(cfg["spread_deg"]) + self.spread_bonus_deg
 
         if count <= 1:
             vectors = pattern_aimed(dx, dy, speed, spread_deg=spread)
-        elif wid == "rifle" and self.extra_bullets > 0:
-            # 步槍額外彈頭帶微幅扇形，同時保留隨機散佈感
+        elif base_count == 1 and count > 1:
+            # 步槍／手槍額外彈頭帶微幅扇形
             vectors = pattern_fan(
-                dx, dy, speed, count=count, total_angle_deg=min(42.0, 6.0 * count)
+                dx,
+                dy,
+                speed,
+                count=count,
+                total_angle_deg=min(56.0, 6.0 * count + self.spread_bonus_deg),
             )
         else:
             total_angle = spread if base_count > 1 else min(48.0, 9.0 * (count - 1))
             if base_count > 1 and self.extra_bullets > 0:
-                total_angle = min(72.0, spread + 5.0 * self.extra_bullets)
+                total_angle = min(78.0, spread + 5.0 * self.extra_bullets)
             vectors = pattern_fan(dx, dy, speed, count=count, total_angle_deg=total_angle)
 
         sprite_name = f"bullet_{wid}"
@@ -529,16 +1073,19 @@ class Player:
                 y=muzzle_y,
                 vx=bvx,
                 vy=bvy,
-                damage=int(cfg["damage"]),
+                damage=eff_dmg,
                 radius=float(cfg["bullet_radius"]),
                 sprite_name=sprite_name,
                 from_player=True,
+                pierce=int(cfg.get("pierce", 0)),
+                slow_ratio=float(cfg.get("slow_ratio", 1.0)),
+                slow_duration=float(cfg.get("slow_duration", 0.0)),
             )
             for bvx, bvy in vectors
         ]
 
-        # 彈匣歸零自動觸發換彈
-        if self.ammo[wid] <= 0:
+        # 彈匣歸零且仍有備彈才自動觸發換彈
+        if self.ammo[wid] <= 0 and self.has_reserve_for_reload(wid):
             self.start_reload()
 
         return bullets, None, cfg.get("shoot_sfx")
@@ -551,12 +1098,27 @@ class Player:
         return self.hp - before
 
     def apply_perk(self, perk: dict[str, Any]) -> None:
-        """套用 3 選 1 天賦效果至玩家屬性（可重複疊加）。"""
+        """套用天賦或補給卡效果至玩家屬性；補給卡不計入 14 格上限。"""
         effect = perk.get("effect", {})
         if "max_hp_bonus" in effect:
-            self.max_hp += int(effect["max_hp_bonus"])
+            self.max_hp = max(PLAYER_MIN_MAX_HP, self.max_hp + int(effect["max_hp_bonus"]))
+        if "max_hp_delta" in effect:
+            self.max_hp = max(PLAYER_MIN_MAX_HP, self.max_hp + int(effect["max_hp_delta"]))
+            self.hp = min(self.hp, self.max_hp)
         if "heal_amount" in effect:
             self.heal(int(effect["heal_amount"]))
+        if "move_speed_mult" in effect:
+            self.move_speed_mult *= float(effect["move_speed_mult"])
+        if "damage_mult" in effect:
+            self.damage_mult *= float(effect["damage_mult"])
+        if "spread_bonus_deg" in effect:
+            self.spread_bonus_deg += float(effect["spread_bonus_deg"])
+        if "vampire_heal_bonus" in effect:
+            self.vampire_heal_bonus += int(effect["vampire_heal_bonus"])
+        if "vampire_chance_bonus" in effect:
+            self.vampire_chance_bonus += float(effect["vampire_chance_bonus"])
+        if "shield_regen_delay_bonus" in effect:
+            self.shield_regen_delay_bonus += float(effect["shield_regen_delay_bonus"])
         if "fire_rate_mult" in effect:
             self.fire_rate_mult *= float(effect["fire_rate_mult"])
         if "reload_time_mult" in effect:
@@ -567,12 +1129,31 @@ class Player:
             self.extra_bullets += int(effect["extra_bullets"])
         if "melee_radius_mult" in effect:
             self.melee_radius_mult *= float(effect["melee_radius_mult"])
+        if "mag_size_delta" in effect:
+            self.mag_size_delta += int(effect["mag_size_delta"])
+            for wid in list(self.ammo.keys()):
+                cap = self.get_mag_size(wid)
+                if cap > 0:
+                    self.ammo[wid] = min(self.ammo[wid], cap)
+        if "reserve_mult" in effect:
+            self.reserve_mult *= float(effect["reserve_mult"])
+        if "refill_ammo_pct" in effect:
+            pct = float(effect["refill_ammo_pct"])
+            for wid in self.owned_weapons:
+                cfg = WEAPONS[wid]
+                if cfg["infinite_mag"] or cfg.get("infinite_reserve", True):
+                    continue
+                max_res = self.get_max_reserve(wid)
+                gain = max(1, int(round(max_res * pct)))
+                self.reserve_ammo[wid] = min(max_res, self.reserve_ammo.get(wid, 0) + gain)
         if "max_shield_bonus" in effect:
             self.max_shield += int(effect["max_shield_bonus"])
         if effect.get("refill_shield"):
             self.shield = self.max_shield
-        pid = str(perk.get("id", "unknown"))
-        self.perk_counts[pid] = self.perk_counts.get(pid, 0) + 1
+
+        if not perk.get("is_supply", False):
+            pid = str(perk.get("id", "unknown"))
+            self.perk_counts[pid] = self.perk_counts.get(pid, 0) + 1
 
     def take_damage(self, amount: int) -> bool:
         """受傷先扣護盾再扣血量；無敵中回傳 False。"""
@@ -615,17 +1196,27 @@ class Player:
             self.hit_flash_timer = max(0.0, self.hit_flash_timer - dt)
         if self.dash_cooldown_timer > 0.0:
             self.dash_cooldown_timer = max(0.0, self.dash_cooldown_timer - dt)
+        if self.skill_cooldown_timer > 0.0:
+            self.skill_cooldown_timer = max(0.0, self.skill_cooldown_timer - dt)
+        if self.skill_buff_timer > 0.0:
+            self.skill_buff_timer = max(0.0, self.skill_buff_timer - dt)
         if self.attack_cooldown > 0.0:
             self.attack_cooldown = max(0.0, self.attack_cooldown - dt)
         if self.recoil_timer > 0.0:
             self.recoil_timer = max(0.0, self.recoil_timer - dt)
+        if self.bamboo_slips_timer > 0.0:
+            self.bamboo_slips_timer = max(0.0, self.bamboo_slips_timer - dt)
+            self.bamboo_slips_angle = (self.bamboo_slips_angle + dt * 4.4) % math.tau
+            if self.bamboo_slip_hit_cd:
+                self.bamboo_slip_hit_cd = {k: v - dt for k, v in self.bamboo_slip_hit_cd.items() if v - dt > 0.0}
+        elif self.bamboo_slips_count > 0:
+            self.bamboo_slips_count = 0
+            self.bamboo_slip_hit_cd.clear()
 
-        # 護盾脫戰回復（未受傷 3 秒後每秒回復 1 點）
+        # 護盾脫戰回復（未受傷延遲後每秒回復 1 點）
+        regen_delay = PLAYER_SHIELD_REGEN_DELAY + self.shield_regen_delay_bonus
         self.time_since_hurt += dt
-        if (
-            self.shield < self.max_shield
-            and self.time_since_hurt >= PLAYER_SHIELD_REGEN_DELAY
-        ):
+        if self.shield < self.max_shield and self.time_since_hurt >= regen_delay:
             self._shield_regen_timer += dt
             while (
                 self._shield_regen_timer >= PLAYER_SHIELD_REGEN_INTERVAL
@@ -644,17 +1235,32 @@ class Player:
                 self.reloading = False
                 self.reload_timer = 0.0
                 cfg = self.weapon_cfg
+                wid = self.weapon_id
                 if not cfg["infinite_mag"]:
-                    self.ammo[self.weapon_id] = int(cfg["mag_size"])
+                    mag_cap = self.get_mag_size(wid)
+                    if cfg.get("infinite_reserve", True):
+                        self.ammo[wid] = mag_cap
+                    else:
+                        needed = max(0, mag_cap - self.ammo[wid])
+                        take = min(needed, self.reserve_ammo.get(wid, 0))
+                        self.reserve_ammo[wid] = self.reserve_ammo.get(wid, 0) - take
+                        self.ammo[wid] += take
                 reload_finished = True
 
         # 移動向量（斜向正規化）
         if self.dash_timer > 0.0:
             self.dash_timer = max(0.0, self.dash_timer - dt)
-            speed = PLAYER_SPEED * PLAYER_DASH_SPEED_MULT
+            dash_mult = (
+                float(self.char_cfg.get("dash_speed_mult", 3.0))
+                if self.skill_dash_active
+                else PLAYER_DASH_SPEED_MULT
+            )
+            speed = PLAYER_SPEED * self.move_speed_mult * dash_mult
             self.vx = self.dash_dir_x * speed
             self.vy = self.dash_dir_y * speed
             self.is_moving = True
+            if self.dash_timer <= 0.0:
+                self.skill_dash_active = False
         else:
             mag = math.hypot(move_x, move_y)
             if mag > 1e-4:
@@ -662,8 +1268,9 @@ class Player:
                 ny = move_y / mag
                 self.move_dir_x = nx
                 self.move_dir_y = ny
-                self.vx = nx * PLAYER_SPEED
-                self.vy = ny * PLAYER_SPEED
+                walk_speed = PLAYER_SPEED * self.move_speed_mult
+                self.vx = nx * walk_speed
+                self.vy = ny * walk_speed
                 self.is_moving = True
             else:
                 self.vx = 0.0
@@ -705,6 +1312,22 @@ class Player:
             flip=self.facing_left,
             flash=flash,
         )
+        if not flash:
+            cache_key = (sprite_name, self.facing_left)
+            cached = self._tint_cache.get(cache_key)
+            if cached is None:
+                cached = tint_surface(body_surf, self.char_cfg.get("tint_color", (255, 255, 255)))
+                self._tint_cache[cache_key] = cached
+            body_surf = cached
+
+        # 雙持火力發光提示圈
+        if self.skill_id == "dual_fire" and self.skill_buff_timer > 0.0:
+            pulse = int(11 + 2 * math.sin(pygame.time.get_ticks() * 0.02))
+            aura = pygame.Surface((pulse * 2 + 4, pulse * 2 + 4), pygame.SRCALPHA)
+            c = pulse + 2
+            pygame.draw.circle(aura, (*self.char_cfg["accent_color"], 75), (c, c), pulse, 2)
+            surf.blit(aura, (sx - c, sy - c))
+
         body_rect = body_surf.get_rect(center=(sx, sy - 2))
         surf.blit(body_surf, body_rect)
 
@@ -723,6 +1346,16 @@ class Player:
             wy = (sy - 1) + math.sin(self.aim_angle) * orbit
             w_rect = rotated.get_rect(center=(int(round(wx)), int(round(wy))))
             surf.blit(rotated, w_rect)
+
+        # 《孔子的論語》環繞竹簡
+        if self.bamboo_slips_timer > 0.0 and self.bamboo_slips_count > 0:
+            for i in range(self.bamboo_slips_count):
+                ang = self.bamboo_slips_angle + i * (math.tau / self.bamboo_slips_count)
+                bx_s = int(round(sx + math.cos(ang) * CONFUCIUS_SLIP_ORBIT_RADIUS))
+                by_s = int(round(sy - 1 + math.sin(ang) * CONFUCIUS_SLIP_ORBIT_RADIUS))
+                pygame.draw.rect(surf, (222, 198, 128), (bx_s - 2, by_s - 5, 4, 10))
+                pygame.draw.rect(surf, (132, 102, 54), (bx_s - 2, by_s - 5, 4, 10), 1)
+                pygame.draw.line(surf, (255, 212, 94), (bx_s, by_s - 3), (bx_s, by_s + 3), 1)
 
         # 換彈中於角色頭頂顯示換彈條
         if self.reloading:
@@ -750,6 +1383,7 @@ class Enemy:
         hp_mult: float = 1.0,
         speed_mult: float = 1.0,
         bullet_speed_mult: float = 1.0,
+        damage_bonus: int = 0,
     ) -> None:
         if enemy_type not in ENEMIES:
             raise ValueError(f"未知的敵人類型：{enemy_type}")
@@ -770,7 +1404,10 @@ class Enemy:
         self.hitbox_size = int(cfg["hitbox_size"])
         self.max_hp = max(1, int(round(int(cfg["hp"]) * hp_mult)))
         self.hp = self.max_hp
-        self.contact_damage = int(cfg["contact_damage"])
+        self.damage_bonus = max(0, int(damage_bonus))
+        self.contact_damage = int(cfg["contact_damage"]) + self.damage_bonus
+        base_b_dmg = int(cfg["bullet_damage"])
+        self.bullet_damage = base_b_dmg + self.damage_bonus if base_b_dmg > 0 else 0
 
         self.facing_left = False
         self.anim_time = random.uniform(0.0, 2.0)
@@ -788,6 +1425,15 @@ class Enemy:
         self.charge_dir_x = 0.0
         self.charge_dir_y = 0.0
 
+        # 緩速狀態
+        self.slow_timer = 0.0
+        self.slow_factor = 1.0
+        # M9 醉意／眩暈／智標記
+        self.drunk = 0
+        self.stun_timer = 0.0
+        self.overdrunk_cd = 0.0
+        self.zhi_mark_timer = 0.0
+
     @property
     def rect(self) -> pygame.Rect:
         half = self.hitbox_size * 0.5
@@ -797,6 +1443,26 @@ class Enemy:
             self.hitbox_size,
             self.hitbox_size,
         )
+
+    def add_drunk(self, amount: int) -> bool:
+        """增加醉意值；達到門檻且非冷卻期則觸發過醉眩暈並回傳 True。"""
+        if amount <= 0 or not self.alive:
+            return False
+        self.drunk = min(WINE_DRUNK_DISPLAY_CAP, self.drunk + int(amount))
+        if self.drunk >= WINE_ENEMY_DRUNK_THRESHOLD and self.overdrunk_cd <= 0.0:
+            self.drunk = 0
+            self.stun_timer = WINE_STUN_DURATION
+            self.overdrunk_cd = WINE_OVERDRUNK_COOLDOWN
+            return True
+        return False
+
+    def apply_slow(self, factor: float, duration: float) -> None:
+        """套用緩速效果（保留較強緩速倍率並延長剩餘時間）。"""
+        if duration <= 0.0 or factor >= 1.0:
+            return
+        clamped = max(0.0, float(factor))
+        self.slow_factor = min(self.slow_factor, clamped) if self.slow_timer > 0.0 else clamped
+        self.slow_timer = max(self.slow_timer, float(duration))
 
     def take_damage(self, amount: int, kb_x: float = 0.0, kb_y: float = 0.0) -> bool:
         """受到傷害並附加擊退與閃白；若死亡則回傳 True。"""
@@ -825,6 +1491,24 @@ class Enemy:
 
         if self.hit_flash_timer > 0.0:
             self.hit_flash_timer = max(0.0, self.hit_flash_timer - dt)
+        if self.slow_timer > 0.0:
+            self.slow_timer = max(0.0, self.slow_timer - dt)
+            if self.slow_timer <= 0.0:
+                self.slow_factor = 1.0
+        if self.overdrunk_cd > 0.0:
+            self.overdrunk_cd = max(0.0, self.overdrunk_cd - dt)
+        if self.zhi_mark_timer > 0.0:
+            self.zhi_mark_timer = max(0.0, self.zhi_mark_timer - dt)
+        if self.stun_timer > 0.0:
+            self.stun_timer = max(0.0, self.stun_timer - dt)
+            self.vx = 0.0
+            self.vy = 0.0
+            kb_drag = max(0.0, 1.0 - 11.0 * dt)
+            _move_with_slide(self, self.kb_vx * dt, self.kb_vy * dt, is_solid_rect)
+            self.kb_vx *= kb_drag
+            self.kb_vy *= kb_drag
+            self.anim_time += dt * 2.5
+            return []
 
         dx = player_x - self.x
         dy = player_y - self.y
@@ -834,7 +1518,7 @@ class Enemy:
         self.facing_left = dx < 0.0
 
         bullets: list[Bullet] = []
-        speed = float(self.cfg["speed"]) * self.speed_mult
+        speed = float(self.cfg["speed"]) * self.speed_mult * self.slow_factor
 
         if self.enemy_type == "charger":
             if self.charge_cooldown_timer > 0.0:
@@ -859,7 +1543,7 @@ class Enemy:
                     self.charge_state = "dash"
                     self.charge_timer = float(self.cfg["charge_duration"])
             else:  # dash
-                cs = float(self.cfg["charge_speed"]) * self.speed_mult
+                cs = float(self.cfg["charge_speed"]) * self.speed_mult * self.slow_factor
                 self.vx = self.charge_dir_x * cs
                 self.vy = self.charge_dir_y * cs
                 self.charge_timer -= dt
@@ -884,7 +1568,7 @@ class Enemy:
             if self.attack_timer <= 0.0:
                 self.attack_timer = float(self.cfg["attack_cooldown"])
                 b_speed = float(self.cfg["bullet_speed"]) * self.bullet_speed_mult
-                b_dmg = int(self.cfg["bullet_damage"])
+                b_dmg = self.bullet_damage
                 b_rad = float(self.cfg["bullet_radius"])
                 count = int(self.cfg["pellet_count"])
                 spread = float(self.cfg["spread_deg"])
@@ -941,6 +1625,8 @@ class Enemy:
         sy = int(round(self.y - cam_y))
 
         pygame.draw.ellipse(surf, COLORS["shadow"], (sx - 5, sy + 4, 10, 4))
+        if self.slow_timer > 0.0:
+            pygame.draw.ellipse(surf, COLORS["slow_frost"], (sx - 7, sy + 2, 14, 6), 1)
 
         frame = int(self.anim_time) % 2
         sprite_name = f"enemy_{self.enemy_type}_{frame}"
@@ -951,6 +1637,23 @@ class Enemy:
         )
         img = sprites.get(sprite_name, flip=self.facing_left, flash=flash)
         surf.blit(img, img.get_rect(center=(sx, sy - 1)))
+
+        # M9 醉意條與眩暈／智標記
+        if self.drunk > 0:
+            dw, dh = 14, 2
+            dx_b = sx - dw // 2
+            dy_b = sy - 14
+            dr = max(0.0, min(1.0, self.drunk / max(1, WINE_ENEMY_DRUNK_THRESHOLD)))
+            pygame.draw.rect(surf, COLORS["hp_bg"], (dx_b, dy_b, dw, dh))
+            dfw = int(round(dw * dr))
+            if dfw > 0:
+                pygame.draw.rect(surf, COLORS["drunk_bar"], (dx_b, dy_b, dfw, dh))
+        if self.stun_timer > 0.0:
+            for si in range(3):
+                sa = self.anim_time * 5.0 + si * math.tau / 3.0
+                pygame.draw.circle(surf, COLORS["wine_gold"], (int(round(sx + math.cos(sa) * 7)), int(round(sy - 13 + math.sin(sa) * 2))), 1)
+        if self.zhi_mark_timer > 0.0:
+            pygame.draw.circle(surf, COLORS["confucius_zhi"], (sx, sy - 1), 9, 1)
 
         # 受傷後顯示簡易頭頂小血條
         if self.hp < self.max_hp:
@@ -977,6 +1680,8 @@ class Boss:
         hp_mult: float = 1.0,
         speed_mult: float = 1.0,
         bullet_speed_mult: float = 1.0,
+        damage_bonus: int = 0,
+        attack_rate_mult: float = 1.0,
     ) -> None:
         self.cfg = BOSS_CFG
         self.x = float(x)
@@ -991,8 +1696,11 @@ class Boss:
         self.hitbox_size = int(self.cfg["hitbox_size"])
         self.max_hp = max(1, int(round(int(self.cfg["hp"]) * hp_mult)))
         self.hp = self.max_hp
-        self.contact_damage = int(self.cfg["contact_damage"])
-        self.dash_damage = int(self.cfg["dash_damage"])
+        self.damage_bonus = max(0, int(damage_bonus))
+        self.attack_rate_mult = max(0.1, float(attack_rate_mult))
+        self.contact_damage = int(self.cfg["contact_damage"]) + self.damage_bonus
+        self.dash_damage = int(self.cfg["dash_damage"]) + self.damage_bonus
+        self.bullet_damage = int(self.cfg["bullet_damage"]) + self.damage_bonus
 
         self.phase = 1
         self.phase_flash_timer = 0.0
@@ -1015,6 +1723,11 @@ class Boss:
         self.dash_timer = 0.0
         self.dash_dir_x = 1.0
         self.dash_dir_y = 0.0
+        # M9 醉意／眩暈／智標記
+        self.drunk = 0
+        self.stun_timer = 0.0
+        self.overdrunk_cd = 0.0
+        self.zhi_mark_timer = 0.0
 
     @property
     def rect(self) -> pygame.Rect:
@@ -1030,11 +1743,24 @@ class Boss:
     def current_contact_damage(self) -> int:
         return self.dash_damage if self.state == "dash" else self.contact_damage
 
+    def add_drunk(self, amount: int) -> bool:
+        """Boss 增加醉意；達門檻且非冷卻則過醉眩暈並回傳 True。"""
+        if amount <= 0 or not self.alive:
+            return False
+        self.drunk = min(WINE_DRUNK_DISPLAY_CAP, self.drunk + int(amount))
+        if self.drunk >= WINE_BOSS_DRUNK_THRESHOLD and self.overdrunk_cd <= 0.0:
+            self.drunk = 0
+            self.stun_timer = WINE_STUN_DURATION
+            self.overdrunk_cd = WINE_OVERDRUNK_COOLDOWN
+            return True
+        return False
+
     def take_damage(self, amount: int, kb_x: float = 0.0, kb_y: float = 0.0) -> bool:
         """受到傷害（Boss 抗擊退較強）；於 50% HP 切換 P2。"""
         if not self.alive or amount <= 0:
             return False
-        self.hp -= amount
+        eff = max(1, int(round(amount * (1.18 if getattr(self, "zhi_mark_timer", 0.0) > 0.0 else 1.0))))
+        self.hp -= eff
         self.hit_flash_timer = HIT_FLASH_DURATION
         self.kb_vx += kb_x * 0.22
         self.kb_vy += kb_y * 0.22
@@ -1060,7 +1786,7 @@ class Boss:
         sprite_name: str,
         speed_offset: float = 12.0,
     ) -> list[Bullet]:
-        dmg = int(self.cfg["bullet_damage"])
+        dmg = self.bullet_damage
         rad = float(self.cfg["bullet_radius"])
         out: list[Bullet] = []
         for vx, vy in vectors:
@@ -1093,6 +1819,16 @@ class Boss:
             self.hit_flash_timer = max(0.0, self.hit_flash_timer - dt)
         if self.phase_flash_timer > 0.0:
             self.phase_flash_timer = max(0.0, self.phase_flash_timer - dt)
+        if self.overdrunk_cd > 0.0:
+            self.overdrunk_cd = max(0.0, self.overdrunk_cd - dt)
+        if self.zhi_mark_timer > 0.0:
+            self.zhi_mark_timer = max(0.0, self.zhi_mark_timer - dt)
+        if self.stun_timer > 0.0:
+            self.stun_timer = max(0.0, self.stun_timer - dt)
+            self.vx = 0.0
+            self.vy = 0.0
+            self.anim_time += dt * 2.5
+            return []
 
         dx = player_x - self.x
         dy = player_y - self.y
@@ -1111,7 +1847,7 @@ class Boss:
             self.vy = ny * base_speed * 0.35
             self.spiral_step_timer -= dt
             if self.spiral_step_timer <= 0.0 and self.spiral_steps_left > 0:
-                self.spiral_step_timer = float(self.cfg["spiral_step_interval"])
+                self.spiral_step_timer = float(self.cfg["spiral_step_interval"]) / self.attack_rate_mult
                 self.spiral_steps_left -= 1
                 vecs = pattern_spiral(
                     speed=float(self.cfg["spiral_speed"]) * self.bullet_speed_mult,
@@ -1123,7 +1859,7 @@ class Boss:
                 bullets.extend(self._spawn_bullets(vecs, "bullet_boss_spiral"))
             if self.spiral_steps_left <= 0:
                 self.state = "idle"
-                self.attack_timer = float(self.cfg["attack_cooldown_p2"]) * 0.85
+                self.attack_timer = float(self.cfg["attack_cooldown_p2"]) * 0.85 / self.attack_rate_mult
 
         elif self.state == "telegraph":
             self.vx = 0.0
@@ -1140,7 +1876,7 @@ class Boss:
             self.dash_timer -= dt
             if self.dash_timer <= 0.0:
                 self.state = "idle"
-                self.attack_timer = float(self.cfg["attack_cooldown_p2"]) * 0.8
+                self.attack_timer = float(self.cfg["attack_cooldown_p2"]) * 0.8 / self.attack_rate_mult
 
         else:  # idle：緩慢逼近與輪替出招
             if dist > 84.0:
@@ -1173,7 +1909,7 @@ class Boss:
                         )
                         bullets.extend(self._spawn_bullets(vecs, "bullet_boss_fan"))
                     self.pattern_index += 1
-                    self.attack_timer = float(self.cfg["attack_cooldown_p1"])
+                    self.attack_timer = float(self.cfg["attack_cooldown_p1"]) / self.attack_rate_mult
                 else:
                     # P2 攻速 +30%，輪替：環彈 -> 螺旋彈 -> 扇彈 -> 紅線預警衝撞
                     choice = self.pattern_index % 4
@@ -1185,7 +1921,7 @@ class Boss:
                             phase_rad=self.pattern_index * 0.3,
                         )
                         bullets.extend(self._spawn_bullets(vecs, "bullet_boss_ring"))
-                        self.attack_timer = float(self.cfg["attack_cooldown_p2"])
+                        self.attack_timer = float(self.cfg["attack_cooldown_p2"]) / self.attack_rate_mult
                     elif choice == 1:
                         self.state = "spiral"
                         self.spiral_steps_left = int(self.cfg["spiral_burst_steps"])
@@ -1199,7 +1935,7 @@ class Boss:
                             total_angle_deg=float(self.cfg["fan_angle_deg"]),
                         )
                         bullets.extend(self._spawn_bullets(vecs, "bullet_boss_fan"))
-                        self.attack_timer = float(self.cfg["attack_cooldown_p2"])
+                        self.attack_timer = float(self.cfg["attack_cooldown_p2"]) / self.attack_rate_mult
                     else:
                         self.state = "telegraph"
                         self.dash_dir_x = nx
@@ -1250,6 +1986,12 @@ class Boss:
         )
         img = sprites.get(sprite_name, flip=self.facing_left, flash=flash)
         surf.blit(img, img.get_rect(center=(sx, sy - 2)))
+        if self.zhi_mark_timer > 0.0:
+            pygame.draw.circle(surf, COLORS["confucius_zhi"], (sx, sy - 2), 18, 1)
+        if self.stun_timer > 0.0:
+            for si in range(3):
+                sa = self.anim_time * 5.0 + si * math.tau / 3.0
+                pygame.draw.circle(surf, COLORS["wine_gold"], (int(round(sx + math.cos(sa) * 12)), int(round(sy - 19 + math.sin(sa) * 4))), 2)
 
 
 # ==============================================================================
@@ -1304,25 +2046,36 @@ class Portal:
 
 
 class Pickup:
-    """清房掉落物：回血球（hp）與護盾片（shield）。"""
+    """掉落物：回血球（hp）、護盾片（shield）、備彈包（ammo）與金幣（coin）。"""
 
     def __init__(self, kind: str, x: float, y: float, value: int = 3) -> None:
-        self.kind = kind  # "hp" / "shield"
+        self.kind = kind  # "hp" / "shield" / "ammo" / "coin"
         self.x = float(x)
         self.y = float(y)
         self.value = int(value)
         self.anim_time = random.uniform(0.0, math.tau)
         self.alive = True
 
-    def update(self, dt: float, px: float, py: float) -> None:
+    def update(self, dt: float, px: float, py: float, pull_allowed: bool = True) -> None:
         if not self.alive:
             return
         self.anim_time += dt * 5.0
+        if not pull_allowed:
+            return
         dx = px - self.x
         dy = py - self.y
         dist = math.hypot(dx, dy)
-        if 1e-4 < dist < 44.0:
-            pull = 115.0 * dt
+        if self.kind == "coin":
+            pull_radius = COIN_PICKUP_PULL_RADIUS
+            pull_speed = COIN_PICKUP_PULL_SPEED
+        elif self.kind == "ammo":
+            pull_radius = AMMO_PICKUP_PULL_RADIUS
+            pull_speed = 125.0
+        else:
+            pull_radius = 44.0
+            pull_speed = 125.0
+        if 1e-4 < dist < pull_radius:
+            pull = pull_speed * dt
             self.x += (dx / dist) * pull
             self.y += (dy / dist) * pull
 
@@ -1339,9 +2092,190 @@ class Pickup:
         sx = int(round(self.x - cam_x))
         sy = int(round(self.y - cam_y + bob))
         pygame.draw.ellipse(surf, COLORS["shadow"], (sx - 4, int(round(self.y - cam_y)) + 4, 8, 3))
-        sprite_name = "pickup_hp" if self.kind == "hp" else "pickup_shield"
+        if self.kind == "hp":
+            sprite_name = "pickup_hp"
+        elif self.kind == "shield":
+            sprite_name = "pickup_shield"
+        elif self.kind == "coin":
+            sprite_name = "pickup_coin"
+        else:
+            sprite_name = "pickup_ammo"
         img = sprites.get(sprite_name)
         surf.blit(img, img.get_rect(center=(sx, sy)))
+
+
+def spawn_coin_burst(
+    pickups: list[Pickup],
+    x: float,
+    y: float,
+    total_amount: int,
+    orb_count: int = 1,
+    spread_radius: float = 16.0,
+) -> None:
+    """將 total_amount 枚金幣拆成 orb_count 顆散落於 (x, y) 周圍。"""
+    total = int(total_amount)
+    if total <= 0:
+        return
+    n = max(1, min(int(orb_count), total))
+    base_val, rem = divmod(total, n)
+    for i in range(n):
+        val = base_val + (1 if i < rem else 0)
+        if n == 1:
+            ox, oy = 0.0, 0.0
+        else:
+            ang = (math.tau * i / n) + random.uniform(-0.25, 0.25)
+            dist = random.uniform(spread_radius * 0.45, spread_radius)
+            ox = math.cos(ang) * dist
+            oy = math.sin(ang) * dist
+        pickups.append(Pickup("coin", x + ox, y + oy, value=val))
+
+
+class ShopItem:
+    """商店房商品展示與購買狀態。"""
+
+    def __init__(
+        self,
+        item_id: str,
+        name: str,
+        desc: str,
+        price: int,
+        x: float,
+        y: float,
+        sprite_name: str,
+        color: tuple[int, int, int],
+        effect: dict[str, Any],
+    ) -> None:
+        self.item_id = item_id
+        self.name = name
+        self.desc = desc
+        self.price = int(price)
+        self.x = float(x)
+        self.y = float(y)
+        self.sprite_name = sprite_name
+        self.color = color
+        self.effect = effect
+        self.purchased = False
+        self.anim_time = random.uniform(0.0, math.tau)
+
+    def update(self, dt: float) -> None:
+        if not self.purchased:
+            self.anim_time += dt * 4.0
+
+    def draw(
+        self,
+        surf: pygame.Surface,
+        sprites: SpriteBank,
+        font_sm: pygame.font.Font,
+        cam_x: float,
+        cam_y: float,
+    ) -> None:
+        if self.purchased:
+            return
+        sx = int(round(self.x - cam_x))
+        sy = int(round(self.y - cam_y))
+
+        # 底座光圈與陰影
+        pygame.draw.ellipse(surf, COLORS["panel_bg"], (sx - 12, sy + 2, 24, 9))
+        pygame.draw.ellipse(surf, self.color, (sx - 12, sy + 2, 24, 9), 1)
+
+        bob = math.sin(self.anim_time) * 2.0
+        img = sprites.get(self.sprite_name)
+        surf.blit(img, img.get_rect(center=(sx, int(round(sy - 4 + bob)))))
+
+        # 地上名稱與價格
+        name_lbl = font_sm.render(self.name, True, COLORS["text"])
+        price_lbl = font_sm.render(f"{self.price}G", True, COLORS["text_gold"])
+        nr = name_lbl.get_rect(center=(sx, sy + 18))
+        pr = price_lbl.get_rect(center=(sx, sy + 29))
+        surf.blit(font_sm.render(self.name, True, COLORS["bg"]), nr.move(1, 1))
+        surf.blit(name_lbl, nr)
+        surf.blit(font_sm.render(f"{self.price}G", True, COLORS["bg"]), pr.move(1, 1))
+        surf.blit(price_lbl, pr)
+
+
+class Crate:
+    """可破壞木箱：受子彈或近戰揮砍即碎裂，機率掉落備彈包。"""
+
+    def __init__(self, x: float, y: float) -> None:
+        self.x = float(x)
+        self.y = float(y)
+        self.hp = CRATE_HP
+        self.hitbox_size = CRATE_HITBOX_SIZE
+        self.alive = True
+
+    @property
+    def rect(self) -> pygame.Rect:
+        half = self.hitbox_size * 0.5
+        return pygame.Rect(
+            int(round(self.x - half)),
+            int(round(self.y - half)),
+            self.hitbox_size,
+            self.hitbox_size,
+        )
+
+    def take_damage(self, amount: int = 1) -> bool:
+        if not self.alive or amount <= 0:
+            return False
+        self.hp -= amount
+        if self.hp <= 0:
+            self.hp = 0
+            self.alive = False
+            return True
+        return False
+
+    def draw(
+        self,
+        surf: pygame.Surface,
+        sprites: SpriteBank,
+        cam_x: float,
+        cam_y: float,
+    ) -> None:
+        if not self.alive:
+            return
+        sx = int(round(self.x - cam_x))
+        sy = int(round(self.y - cam_y))
+        pygame.draw.ellipse(surf, COLORS["shadow"], (sx - 7, sy + 5, 14, 4))
+        img = sprites.get("crate")
+        surf.blit(img, img.get_rect(center=(sx, sy)))
+
+
+class WeaponDrop:
+    """地面武器掉落（Boss 5% 專屬武器或換下的武器），帶高對比發光提示。"""
+
+    def __init__(self, weapon_id: str, x: float, y: float) -> None:
+        self.weapon_id = weapon_id
+        self.x = float(x)
+        self.y = float(y)
+        self.anim_time = 0.0
+
+    @property
+    def weapon_cfg(self) -> dict[str, Any]:
+        return WEAPONS[self.weapon_id]
+
+    def update(self, dt: float) -> None:
+        self.anim_time += dt * 4.5
+
+    def draw(
+        self,
+        surf: pygame.Surface,
+        sprites: SpriteBank,
+        cam_x: float,
+        cam_y: float,
+    ) -> None:
+        sx = int(round(self.x - cam_x))
+        sy = int(round(self.y - cam_y))
+        pulse = 0.5 + 0.5 * math.sin(self.anim_time * 1.6)
+        glow_r = int(round(10 + pulse * 3))
+        glow_surf = pygame.Surface((glow_r * 2 + 4, glow_r * 2 + 4), pygame.SRCALPHA)
+        center = glow_r + 2
+        glow_col = COLORS["weapon_drop_glow"] if self.weapon_cfg.get("exclusive") else COLORS["text_gold"]
+        pygame.draw.circle(glow_surf, (*glow_col, int(55 + pulse * 55)), (center, center), glow_r)
+        pygame.draw.circle(glow_surf, (*glow_col, int(130 + pulse * 80)), (center, center), max(5, glow_r - 3), 1)
+        surf.blit(glow_surf, (sx - center, sy - center))
+
+        bob = math.sin(self.anim_time) * 2.0
+        img = sprites.get(f"weapon_{self.weapon_id}")
+        surf.blit(img, img.get_rect(center=(sx, int(round(sy - 2 + bob)))))
 
 
 # ==============================================================================

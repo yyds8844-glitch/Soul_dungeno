@@ -1,4 +1,4 @@
-"""遊戲主迴圈、地牢探索流程、Boss 戰、天賦選擇與無盡模式（M3）。"""
+"""遊戲主迴圈、地牢探索流程、多生態 Boss 戰、角色技能、天賦選擇、傳說武器與無盡模式（M3–M9）。"""
 
 from __future__ import annotations
 
@@ -8,83 +8,211 @@ from typing import Any
 
 import pygame
 
+from src.audio import SoundManager
+from src.bosses import BiomeTileCache, get_biome_for_floor
 from src.config import (
+    BOSS_EXCLUSIVE_DROP_CHANCE,
+    BOSS_EXCLUSIVE_WEAPON_IDS,
+    CHARACTER_ORDER,
+    CHARACTERS,
     CHEST_BONUS_SHIELD_CAP,
     CHEST_HEAL_HP,
+    COIN_BOSS_DROP_MAX,
+    COIN_BOSS_DROP_MIN,
+    COIN_BOSS_ORB_MAX,
+    COIN_BOSS_ORB_MIN,
+    COIN_CHEST_DROP_MAX,
+    COIN_CHEST_DROP_MIN,
+    COIN_CHEST_ORB_COUNT,
+    COIN_ENEMY_DROP_CHANCE,
+    COIN_ENEMY_DROP_MAX,
+    COIN_ENEMY_DROP_MIN,
     COLORS,
+    CONFUCIUS_GLYPH_CHARS,
+    CONFUCIUS_GLYPH_COLORS,
+    CONFUCIUS_GLYPHS,
+    CONFUCIUS_REN_HEAL_CHANCE,
+    CONFUCIUS_SLIP_ORBIT_RADIUS,
+    CONFUCIUS_WENGU_MAX_STACKS,
+    CONFUCIUS_XIN_BOUNCE_RANGE,
+    CONFUCIUS_ZHI_MARK_DURATION,
+    COST_PERKS,
+    CRATE_AMMO_DROP_CHANCE,
     FPS,
     INTERACT_RADIUS,
     MAIN_FLOORS,
+    PERK_COST_POOL_CHANCE,
+    PERK_MAX_LEVEL,
+    PERK_TOTAL_CAP,
     PERKS,
     PORTAL_RADIUS,
     SCREEN_SHAKE_DECAY,
+    SHOP_INTERACT_RADIUS,
+    SUPPLY_PERKS,
     TILE_SIZE,
     TITLE,
     VIRTUAL_HEIGHT,
     VIRTUAL_SIZE,
     VIRTUAL_WIDTH,
+    WEAPON_DROP_MIN_PORTAL_DIST,
+    WEAPON_PICKUP_RADIUS,
+    WEAPONS,
     WINDOW_HEIGHT,
     WINDOW_SIZE,
     WINDOW_WIDTH,
+    WINE_BOSS_DRUNK_THRESHOLD,
+    WINE_CANDLE_CLEAR_RADIUS,
+    WINE_CUP_LABELS,
+    WINE_HELL_DRUNK_TICK,
+    WINE_HELL_DURATION,
+    WINE_HELL_RADIUS,
+    WINE_HELL_TICK_DAMAGE,
+    WINE_HELL_TICK_INTERVAL,
+    WINE_OVERDRUNK_COIN_MAX,
+    WINE_OVERDRUNK_COIN_MIN,
+    WINE_WATER_DURATION,
+    WINE_WATER_RADIUS,
+    format_stars,
 )
-from src.audio import SoundManager
 from src.dungeon import Floor, draw_minimap, generate_floor
 from src.entities import (
     Bullet,
+    Crate,
     FloatingText,
     Particle,
     Pickup,
     Player,
+    Portal,
+    ShopItem,
     SlashFX,
+    WeaponDrop,
     spawn_burst_particles,
+    spawn_coin_burst,
+    tint_surface,
 )
+from src.save import SaveManager, format_duration
 from src.sprites import SpriteBank
 
-# 天賦卡簡短英文標題與描述（配合 pygame.font.Font(None) 內建字型確保清晰無方塊）
-PERK_DISPLAY: dict[str, tuple[str, str]] = {
-    "max_hp_up": ("VITALITY +", "Max HP +5, Heal +5"),
-    "fire_rate_up": ("RAPID TRIGGER", "Fire/Slash Rate +15%"),
-    "reload_speed_up": ("FAST RELOAD", "Reload Time -25%"),
-    "dash_cd_down": ("SHADOW STEP", "Dash Cooldown -25%"),
-    "extra_projectile": ("MULTISHOT", "Bullets +1 / Melee +20%"),
-    "shield_overload": ("SHIELD SURGE", "Max Shield +2, Refill"),
-}
+
+def _load_cjk_font(size: int) -> pygame.font.Font:
+    """載入支援繁中與星號符號的系統字型，失敗時降級至預設字型。"""
+    try:
+        font = pygame.font.SysFont(
+            "microsoftjhengheiui,microsoftjhenghei,pingfangtc,notosanstc,simhei,arialunicode",
+            size,
+        )
+        if font is not None:
+            return font
+    except Exception:
+        pass
+    return pygame.font.Font(None, size)
+
+
+def _weighted_sample_perks(
+    pool: list[dict[str, Any]],
+    k: int,
+) -> list[dict[str, Any]]:
+    """依權重無放回抽取 k 張天賦卡（5 星低權重）。"""
+    available = list(pool)
+    picked: list[dict[str, Any]] = []
+    while available and len(picked) < k:
+        weights = [max(0.1, float(p.get("weight", 1.0))) for p in available]
+        chosen = random.choices(available, weights=weights, k=1)[0]
+        picked.append(chosen)
+        available.remove(chosen)
+    return picked
+
+
+def _wrap_text(font: pygame.font.Font, text: str, max_w: int) -> list[str]:
+    """依像素寬度自動換行（支援中文逐字斷行與 \\n 分段）。"""
+    lines: list[str] = []
+    for para in text.split("\n"):
+        if not para:
+            continue
+        cur = ""
+        for ch in para:
+            test = cur + ch
+            if cur and font.size(test)[0] > max_w:
+                lines.append(cur)
+                cur = ch
+            else:
+                cur = test
+        if cur:
+            lines.append(cur)
+    return lines
 
 
 class Game:
-    """M3：完整多房間地牢流程、小地圖、Boss 雙階段、3 選 1 天賦、通關與無盡模式。"""
+    """完整多房間地牢流程、小地圖、多生態 Boss、角色主動技、3 選 1 天賦、通關與無盡模式。"""
 
     def __init__(self) -> None:
         pygame.init()
         pygame.display.set_caption(TITLE)
         self.screen = pygame.display.set_mode(WINDOW_SIZE)
+        self.is_fullscreen = False
         self.canvas = pygame.Surface(VIRTUAL_SIZE)
         self.clock = pygame.time.Clock()
         self.running = True
 
-        # 字型（零外部資源）
-        self.font_sm = pygame.font.Font(None, 14)
-        self.font_md = pygame.font.Font(None, 18)
-        self.font_lg = pygame.font.Font(None, 30)
+        # 字型（支援繁中與 ★/☆ 符號，零外部資源）
+        self.font_sm = _load_cjk_font(9)
+        self.font_md = _load_cjk_font(12)
+        self.font_lg = _load_cjk_font(19)
 
-        # 精靈快取與 8-bit 合成音效（無音效卡自動靜音降級）
+        # 精靈快取、生態換皮快取、8-bit 合成音效與局外存檔
         self.sprites = SpriteBank()
         self.sprites.load()
+        self.biome_tiles = BiomeTileCache(self.sprites)
         self.audio = SoundManager()
+        self.save = SaveManager()
+        if self.save.muted != self.audio.muted:
+            self.audio.toggle_mute()
 
         # 遊戲統計與狀態機
-        # 狀態：TITLE / PLAYING / PAUSED / PERK_SELECT / VICTORY_CHOICE / VICTORY_SUMMARY / GAME_OVER
+        # 狀態：TITLE / CHAR_SELECT / RECORDS / PLAYING / PAUSED / PERK_SELECT / VICTORY_CHOICE / VICTORY_SUMMARY / GAME_OVER
         self.state = "TITLE"
+        self.selected_char_id = "knight"
+        self.char_select_index = 0
+        self.char_select_msg = ""
+        self.char_select_msg_timer = 0.0
+        self.char_select_msg_color = COLORS["text_gold"]
         self.endless_mode = False
         self.kills = 0
         self.bosses_defeated = 0
         self.elapsed_time = 0.0
+        self.run_elapsed_sec = 0.0
+        self.run_kills = 0
+        self.run_boss_kills = 0
+        self.run_coins = 0
+        self.recorded_3f_clear = False
+        self.run_recorded = False
+        self.run_new_record: dict[str, bool] = {
+            "new_best_floor": False,
+            "new_fastest_clear": False,
+        }
+        self.title_menu_index = 0
         self.shake_mag = 0.0
+        self._empty_warn_timer = 0.0
 
         # UI 按鈕矩形
         self.perk_choices: list[dict[str, Any]] = []
         self.perk_rects: list[pygame.Rect] = []
-        self.title_btn_start = pygame.Rect(VIRTUAL_WIDTH // 2 - 58, 128, 116, 30)
+        self.title_btn_start = pygame.Rect(VIRTUAL_WIDTH // 2 - 64, 122, 128, 26)
+        self.title_btn_records = pygame.Rect(VIRTUAL_WIDTH // 2 - 64, 154, 128, 24)
+        self.records_btn_back = pygame.Rect(VIRTUAL_WIDTH // 2 - 58, 232, 116, 24)
+        self.char_btn_back = pygame.Rect(VIRTUAL_WIDTH // 2 - 58, 234, 116, 22)
+        c_w, c_h, c_gap = 138, 158, 11
+        c_total = c_w * len(CHARACTER_ORDER) + c_gap * (len(CHARACTER_ORDER) - 1)
+        cx0 = (VIRTUAL_WIDTH - c_total) // 2
+        self.char_card_rects: list[pygame.Rect] = [
+            pygame.Rect(cx0 + i * (c_w + c_gap), 60, c_w, c_h)
+            for i in range(len(CHARACTER_ORDER))
+        ]
+        self._char_previews: dict[str, pygame.Surface] = {}
+        base_idle = self.sprites.get("player_idle")
+        for cid in CHARACTER_ORDER:
+            tinted = tint_surface(base_idle, CHARACTERS[cid].get("tint_color", (255, 255, 255)))
+            self._char_previews[cid] = pygame.transform.scale(tinted, (32, 32))
         self.victory_btn_finish = pygame.Rect(VIRTUAL_WIDTH // 2 - 122, 146, 114, 42)
         self.victory_btn_endless = pygame.Rect(VIRTUAL_WIDTH // 2 + 8, 146, 114, 42)
         self.pause_buttons: list[tuple[str, pygame.Rect]] = [
@@ -97,7 +225,7 @@ class Game:
 
         # 玩家與地牢
         self.player = Player(0.0, 0.0)
-        self.floor: Floor = generate_floor(1)
+        self.floor: Floor = generate_floor(1, owned_weapons=self.player.owned_weapons)
         self._place_player_in_start()
 
         # 瞬態戰鬥實體（換房清空）
@@ -106,6 +234,7 @@ class Game:
         self.slashes: list[SlashFX] = []
         self.particles: list[Particle] = []
         self.floating_texts: list[FloatingText] = []
+        self.wine_puddles: list[dict[str, Any]] = []
 
         # 鏡頭偏移與滑鼠虛擬座標
         self.cam_x = 0.0
@@ -125,28 +254,63 @@ class Game:
         self.slashes.clear()
         self.particles.clear()
         self.floating_texts.clear()
+        self.wine_puddles.clear()
 
     def _start_next_floor(self) -> None:
         next_num = self.floor.floor_num + 1
-        self.floor = generate_floor(next_num)
+        self.floor = generate_floor(next_num, owned_weapons=self.player.owned_weapons)
+        if self.save.update_best_floor(next_num):
+            self.run_new_record["new_best_floor"] = True
         self._clear_combat_fx()
         self._place_player_in_start()
         self.state = "PLAYING"
         self._update_camera()
-        tag = f"FLOOR {next_num}" + (" (ENDLESS)" if self.floor.scale["is_endless"] else "")
+        biome = get_biome_for_floor(next_num)
+        tag = f"F{next_num} {biome['name']}" + (" (ENDLESS)" if self.floor.scale["is_endless"] else "")
         self.floating_texts.append(
             FloatingText(self.player.x, self.player.y - 18, tag, COLORS["text_gold"], life=1.1)
         )
 
     def _open_perk_select(self) -> None:
-        self.perk_choices = random.sample(PERKS, k=min(3, len(PERKS)))
+        if self.player.total_perks >= PERK_TOTAL_CAP:
+            self.perk_choices = random.sample(
+                SUPPLY_PERKS, k=min(3, len(SUPPLY_PERKS))
+            )
+        else:
+            avail_normal = [
+                p
+                for p in PERKS
+                if self.player.perk_counts.get(p["id"], 0)
+                < int(p.get("max_level", PERK_MAX_LEVEL))
+            ]
+            avail_cost = [
+                p
+                for p in COST_PERKS
+                if int(p.get("stars", 4)) <= 4
+                and self.player.perk_counts.get(p["id"], 0)
+                < int(p.get("max_level", PERK_MAX_LEVEL))
+            ]
+            choices = _weighted_sample_perks(avail_normal, min(3, len(avail_normal)))
+            if len(choices) < 3 and avail_cost:
+                extra = _weighted_sample_perks(avail_cost, 3 - len(choices))
+                choices.extend(extra)
+            if choices and avail_cost and random.random() < PERK_COST_POOL_CHANCE:
+                if not any(c.get("is_cost") for c in choices):
+                    cost_pick = _weighted_sample_perks(avail_cost, 1)[0]
+                    replace_idx = random.randrange(len(choices))
+                    choices[replace_idx] = cost_pick
+            self.perk_choices = choices
+
         self.perk_rects = []
-        card_w, card_h, gap = 124, 96, 12
-        total_w = card_w * len(self.perk_choices) + gap * (len(self.perk_choices) - 1)
+        n_cards = max(1, len(self.perk_choices))
+        card_w, card_h, gap = 144, 136, 10
+        total_w = card_w * n_cards + gap * (n_cards - 1)
         x0 = (VIRTUAL_WIDTH - total_w) // 2
-        y0 = 96
+        y0 = 76
         for i in range(len(self.perk_choices)):
-            self.perk_rects.append(pygame.Rect(x0 + i * (card_w + gap), y0, card_w, card_h))
+            self.perk_rects.append(
+                pygame.Rect(x0 + i * (card_w + gap), y0, card_w, card_h)
+            )
         self.state = "PERK_SELECT"
 
     def _select_perk(self, index: int) -> None:
@@ -162,22 +326,81 @@ class Game:
         self.kills = 0
         self.bosses_defeated = 0
         self.elapsed_time = 0.0
+        self.run_elapsed_sec = 0.0
+        self.run_kills = 0
+        self.run_boss_kills = 0
+        self.run_coins = 0
+        self.recorded_3f_clear = False
+        self.run_recorded = False
+        self.run_new_record = {
+            "new_best_floor": False,
+            "new_fastest_clear": False,
+        }
         self.shake_mag = 0.0
+        self._empty_warn_timer = 0.0
         self.perk_choices.clear()
         self.perk_rects.clear()
-        self.player = Player(0.0, 0.0)
-        self.floor = generate_floor(1)
+        self.player = Player(0.0, 0.0, char_id=self.selected_char_id)
+        self.floor = generate_floor(1, owned_weapons=self.player.owned_weapons)
         self._clear_combat_fx()
         self._place_player_in_start()
         self._update_camera()
 
+    def _toggle_mute(self) -> None:
+        self.audio.toggle_mute()
+        self.save.set_muted(self.audio.muted)
+
+    def _finish_run(self, victory: bool) -> None:
+        self.state = "VICTORY_SUMMARY" if victory else "GAME_OVER"
+        if self.run_recorded:
+            return
+        self.run_recorded = True
+        if victory:
+            result = "CLEAR"
+        elif self.recorded_3f_clear:
+            result = "ENDLESS"
+        else:
+            result = "DEFEAT"
+        rec = self.save.record_run(
+            floor=self.floor.floor_num,
+            duration_sec=self.run_elapsed_sec,
+            kills=self.run_kills,
+            boss_kills=self.run_boss_kills,
+            coins_earned=self.run_coins,
+            cleared=self.recorded_3f_clear or victory,
+            result=result,
+            char_id=self.selected_char_id,
+            already_recorded_clear=self.recorded_3f_clear,
+        )
+        if rec.get("new_best_floor"):
+            self.run_new_record["new_best_floor"] = True
+        if rec.get("new_fastest_clear"):
+            self.run_new_record["new_fastest_clear"] = True
+
     def _add_shake(self, amount: float) -> None:
         self.shake_mag = max(self.shake_mag, amount)
 
+    def _toggle_fullscreen(self) -> None:
+        self.is_fullscreen = not self.is_fullscreen
+        if self.is_fullscreen:
+            self.screen = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
+        else:
+            self.screen = pygame.display.set_mode(WINDOW_SIZE)
+
+    def _get_present_rect(self) -> pygame.Rect:
+        sw, sh = self.screen.get_size()
+        scale = min(sw / VIRTUAL_WIDTH, sh / VIRTUAL_HEIGHT)
+        dw = max(1, int(round(VIRTUAL_WIDTH * scale)))
+        dh = max(1, int(round(VIRTUAL_HEIGHT * scale)))
+        dx = (sw - dw) // 2
+        dy = (sh - dh) // 2
+        return pygame.Rect(dx, dy, dw, dh)
+
     def _update_mouse_virtual(self) -> None:
         mx, my = pygame.mouse.get_pos()
-        self.mouse_vx = max(0.0, min(VIRTUAL_WIDTH - 1.0, mx * VIRTUAL_WIDTH / WINDOW_WIDTH))
-        self.mouse_vy = max(0.0, min(VIRTUAL_HEIGHT - 1.0, my * VIRTUAL_HEIGHT / WINDOW_HEIGHT))
+        rect = self._get_present_rect()
+        self.mouse_vx = max(0.0, min(VIRTUAL_WIDTH - 1.0, (mx - rect.x) * VIRTUAL_WIDTH / rect.w))
+        self.mouse_vy = max(0.0, min(VIRTUAL_HEIGHT - 1.0, (my - rect.y) * VIRTUAL_HEIGHT / rect.h))
 
     def _update_camera(self) -> None:
         room = self.floor.current_room
@@ -221,6 +444,78 @@ class Game:
                     life=0.38,
                     size=2,
                 )
+                chest_coins = random.randint(COIN_CHEST_DROP_MIN, COIN_CHEST_DROP_MAX)
+                spawn_coin_burst(
+                    room.pickups,
+                    room.chest.x,
+                    room.chest.y + 4,
+                    chest_coins,
+                    orb_count=COIN_CHEST_ORB_COUNT,
+                    spread_radius=22.0,
+                )
+                return
+
+        # 商店商品購買互動
+        for item in room.shop_items:
+            if item.purchased:
+                continue
+            dist = math.hypot(self.player.x - item.x, self.player.y - item.y)
+            if dist <= SHOP_INTERACT_RADIUS:
+                self._buy_shop_item(room, item)
+                return
+
+        # 專屬武器掉落互動（重疊範圍內優先於傳送門，防止誤進下一層）
+        if room.weapon_drop is not None:
+            dist = math.hypot(
+                self.player.x - room.weapon_drop.x,
+                self.player.y - room.weapon_drop.y,
+            )
+            if dist <= WEAPON_PICKUP_RADIUS:
+                drop_x = room.weapon_drop.x
+                drop_y = room.weapon_drop.y
+                new_wid = room.weapon_drop.weapon_id
+                if new_wid in self.player.owned_weapons:
+                    self.floating_texts.append(
+                        FloatingText(
+                            drop_x,
+                            drop_y - 18,
+                            "已持有此武器！",
+                            COLORS["text_dim"],
+                            life=0.8,
+                        )
+                    )
+                    return
+                old_wid = self.player.acquire_weapon(new_wid)
+                if old_wid is None:
+                    room.weapon_drop = None
+                    pickup_label = "獲得"
+                else:
+                    room.weapon_drop.weapon_id = old_wid
+                    pickup_label = "裝備"
+                if WEAPONS[new_wid].get("exclusive"):
+                    self.save.unlock_weapon(new_wid)
+                self.audio.play("chest_open")
+                wname = WEAPONS[new_wid]["name"]
+                self.floating_texts.append(
+                    FloatingText(
+                        self.player.x,
+                        self.player.y - 18,
+                        f"{pickup_label}：{wname}",
+                        COLORS["weapon_drop_glow"],
+                        life=1.1,
+                    )
+                )
+                spawn_burst_particles(
+                    self.particles,
+                    drop_x,
+                    drop_y,
+                    COLORS["weapon_drop_glow"],
+                    count=14,
+                    speed_min=30.0,
+                    speed_max=95.0,
+                    life=0.35,
+                    size=2,
+                )
                 return
 
         # 傳送門互動
@@ -232,11 +527,41 @@ class Game:
                 else:
                     self._open_perk_select()
 
+    def _open_char_select(self) -> None:
+        self.state = "CHAR_SELECT"
+        self.char_select_msg = ""
+        self.char_select_msg_timer = 0.0
+        if self.selected_char_id in CHARACTER_ORDER:
+            self.char_select_index = CHARACTER_ORDER.index(self.selected_char_id)
+        else:
+            self.char_select_index = 0
+
+    def _confirm_char_selection(self, index: int) -> None:
+        if not (0 <= index < len(CHARACTER_ORDER)):
+            return
+        self.char_select_index = index
+        cid = CHARACTER_ORDER[index]
+        cfg = CHARACTERS[cid]
+        if self.save.is_char_unlocked(cid):
+            self.selected_char_id = cid
+            self._reset_game("PLAYING")
+            return
+        cost = int(cfg.get("unlock_cost", 0))
+        if self.save.unlock_char(cid, cost):
+            self.audio.play("chest_open")
+            self.char_select_msg = f"已解鎖：{cfg['name']}！再按一次開始"
+            self.char_select_msg_color = COLORS["vampire_heal"]
+            self.char_select_msg_timer = 2.0
+        else:
+            self.char_select_msg = "金幣不足！"
+            self.char_select_msg_color = COLORS["hp_fill"]
+            self.char_select_msg_timer = 1.6
+
     def _handle_pause_action(self, action: str) -> None:
         if action == "resume":
             self.state = "PLAYING"
         elif action == "mute":
-            self.audio.toggle_mute()
+            self._toggle_mute()
         elif action == "restart":
             self._reset_game("PLAYING")
         elif action == "title":
@@ -249,15 +574,39 @@ class Game:
             if event.type == pygame.QUIT:
                 self.running = False
             elif event.type == pygame.KEYDOWN:
+                if event.key == pygame.K_F11 or (
+                    event.key == pygame.K_RETURN and (event.mod & pygame.KMOD_ALT)
+                ):
+                    self._toggle_fullscreen()
+                    continue
                 if event.key == pygame.K_m:
-                    self.audio.toggle_mute()
+                    self._toggle_mute()
                     continue
 
                 if self.state == "TITLE":
-                    if event.key in (pygame.K_RETURN, pygame.K_SPACE):
-                        self._reset_game("PLAYING")
+                    if event.key in (pygame.K_UP, pygame.K_w):
+                        self.title_menu_index = (self.title_menu_index - 1) % 2
+                    elif event.key in (pygame.K_DOWN, pygame.K_s):
+                        self.title_menu_index = (self.title_menu_index + 1) % 2
+                    elif event.key in (pygame.K_RETURN, pygame.K_SPACE):
+                        if self.title_menu_index == 0:
+                            self._open_char_select()
+                        else:
+                            self.state = "RECORDS"
                     elif event.key == pygame.K_ESCAPE:
                         self.running = False
+                elif self.state == "CHAR_SELECT":
+                    if event.key in (pygame.K_LEFT, pygame.K_a):
+                        self.char_select_index = (self.char_select_index - 1) % len(CHARACTER_ORDER)
+                    elif event.key in (pygame.K_RIGHT, pygame.K_d):
+                        self.char_select_index = (self.char_select_index + 1) % len(CHARACTER_ORDER)
+                    elif event.key in (pygame.K_RETURN, pygame.K_SPACE):
+                        self._confirm_char_selection(self.char_select_index)
+                    elif event.key == pygame.K_ESCAPE:
+                        self.state = "TITLE"
+                elif self.state == "RECORDS":
+                    if event.key in (pygame.K_ESCAPE, pygame.K_RETURN, pygame.K_SPACE, pygame.K_BACKSPACE):
+                        self.state = "TITLE"
                 elif self.state == "PAUSED":
                     if event.key in (pygame.K_ESCAPE, pygame.K_RETURN, pygame.K_1):
                         self._handle_pause_action("resume")
@@ -287,7 +636,7 @@ class Game:
                         self.running = False
                 elif self.state == "VICTORY_CHOICE":
                     if event.key == pygame.K_1:
-                        self.state = "VICTORY_SUMMARY"
+                        self._finish_run(victory=True)
                     elif event.key == pygame.K_2:
                         self.endless_mode = True
                         self._open_perk_select()
@@ -329,12 +678,65 @@ class Game:
                         self.player.start_reload()
                     elif event.key == pygame.K_e:
                         self._try_interact()
+                    elif event.key == pygame.K_q:
+                        keys = pygame.key.get_pressed()
+                        dx = float(keys[pygame.K_d] or keys[pygame.K_RIGHT]) - float(
+                            keys[pygame.K_a] or keys[pygame.K_LEFT]
+                        )
+                        dy = float(keys[pygame.K_s] or keys[pygame.K_DOWN]) - float(
+                            keys[pygame.K_w] or keys[pygame.K_UP]
+                        )
+                        activated, spawned_bats = self.player.try_activate_skill(dx, dy)
+                        if activated:
+                            if spawned_bats:
+                                self.player_bullets.extend(spawned_bats)
+                                self.audio.play("slash")
+                            elif self.player.skill_id == "shadow_dash":
+                                self.audio.play("dash")
+                            else:
+                                self.audio.play("reload_done")
+                            accent = self.player.char_cfg["accent_color"]
+                            spawn_burst_particles(
+                                self.particles,
+                                self.player.x,
+                                self.player.y,
+                                accent,
+                                count=10,
+                                speed_min=25.0,
+                                speed_max=85.0,
+                                life=0.28,
+                                size=2,
+                            )
+                            self.floating_texts.append(
+                                FloatingText(
+                                    self.player.x,
+                                    self.player.y - 18,
+                                    f"{self.player.skill_name}!",
+                                    accent,
+                                    life=0.8,
+                                )
+                            )
             elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                 self._update_mouse_virtual()
                 mx, my = int(round(self.mouse_vx)), int(round(self.mouse_vy))
                 if self.state == "TITLE":
                     if self.title_btn_start.collidepoint(mx, my):
-                        self._reset_game("PLAYING")
+                        self.title_menu_index = 0
+                        self._open_char_select()
+                    elif self.title_btn_records.collidepoint(mx, my):
+                        self.title_menu_index = 1
+                        self.state = "RECORDS"
+                elif self.state == "CHAR_SELECT":
+                    if self.char_btn_back.collidepoint(mx, my):
+                        self.state = "TITLE"
+                    else:
+                        for i, rect in enumerate(self.char_card_rects):
+                            if rect.collidepoint(mx, my):
+                                self._confirm_char_selection(i)
+                                break
+                elif self.state == "RECORDS":
+                    if self.records_btn_back.collidepoint(mx, my):
+                        self.state = "TITLE"
                 elif self.state == "PAUSED":
                     for action, rect in self.pause_buttons:
                         if rect.collidepoint(mx, my):
@@ -347,7 +749,7 @@ class Game:
                             break
                 elif self.state == "VICTORY_CHOICE":
                     if self.victory_btn_finish.collidepoint(mx, my):
-                        self.state = "VICTORY_SUMMARY"
+                        self._finish_run(victory=True)
                     elif self.victory_btn_endless.collidepoint(mx, my):
                         self.endless_mode = True
                         self._open_perk_select()
@@ -382,7 +784,7 @@ class Game:
                 )
             )
             if self.player.hp <= 0:
-                self.state = "GAME_OVER"
+                self._finish_run(victory=False)
 
     def _on_room_cleared(self, room) -> None:
         room.cleared = True
@@ -397,14 +799,31 @@ class Game:
             room.pickups.append(Pickup("hp", cx - 12, cy, value=4))
             room.pickups.append(Pickup("shield", cx + 12, cy, value=2))
         elif room.room_type == "boss":
-            from src.entities import Portal
-
             self.audio.play("level_clear")
-            room.portal = Portal(room.width * 0.5, room.height * 0.5)
+            if self.save.update_best_floor(self.floor.floor_num):
+                self.run_new_record["new_best_floor"] = True
+            if self.floor.floor_num == MAIN_FLOORS and not self.recorded_3f_clear:
+                new_fast = self.save.record_3f_clear(self.run_elapsed_sec)
+                self.recorded_3f_clear = True
+                if new_fast:
+                    self.run_new_record["new_fastest_clear"] = True
+            px = room.width * 0.5
+            py = room.height * 0.5
+            room.portal = Portal(px, py)
+            boss_coins = random.randint(COIN_BOSS_DROP_MIN, COIN_BOSS_DROP_MAX)
+            boss_orbs = random.randint(COIN_BOSS_ORB_MIN, COIN_BOSS_ORB_MAX)
+            spawn_coin_burst(
+                room.pickups,
+                px,
+                py,
+                boss_coins,
+                orb_count=boss_orbs,
+                spread_radius=36.0,
+            )
             spawn_burst_particles(
                 self.particles,
-                room.width * 0.5,
-                room.height * 0.5,
+                px,
+                py,
                 COLORS["portal_outer"],
                 count=18,
                 speed_min=35.0,
@@ -412,6 +831,140 @@ class Game:
                 life=0.45,
                 size=3,
             )
+            if random.random() < BOSS_EXCLUSIVE_DROP_CHANCE:
+                drop_wid = random.choice(BOSS_EXCLUSIVE_WEAPON_IDS)
+                dx, dy = room.find_clear_floor_pos(
+                    px, py, WEAPON_DROP_MIN_PORTAL_DIST, radius=10
+                )
+                room.weapon_drop = WeaponDrop(drop_wid, dx, dy)
+                self.floating_texts.append(
+                    FloatingText(
+                        dx,
+                        dy - 18,
+                        f"專屬武器：{WEAPONS[drop_wid]['name']}!",
+                        COLORS["weapon_drop_glow"],
+                        life=1.5,
+                    )
+                )
+                spawn_burst_particles(
+                    self.particles,
+                    dx,
+                    dy,
+                    COLORS["weapon_drop_glow"],
+                    count=20,
+                    speed_min=30.0,
+                    speed_max=105.0,
+                    life=0.5,
+                    size=3,
+                )
+
+    def _buy_shop_item(self, room: Any, item: ShopItem) -> None:
+        eff = item.effect
+        if "weapon_id" in eff and str(eff["weapon_id"]) in self.player.owned_weapons:
+            self.floating_texts.append(
+                FloatingText(item.x, item.y - 18, "已持有此武器！", COLORS["text_dim"], life=0.8)
+            )
+            return
+
+        if self.run_coins < item.price:
+            self.floating_texts.append(
+                FloatingText(item.x, item.y - 18, "金幣不足！", COLORS["hp_fill"], life=0.8)
+            )
+            return
+
+        self.run_coins -= item.price
+        item.purchased = True
+        self.audio.play("chest_open")
+
+        if "heal_amount" in eff:
+            self.player.heal(int(eff["heal_amount"]))
+        if "max_shield_bonus" in eff:
+            self.player.max_shield += int(eff["max_shield_bonus"])
+        if eff.get("refill_shield"):
+            self.player.shield = self.player.max_shield
+        if "damage_mult" in eff:
+            self.player.damage_mult *= float(eff["damage_mult"])
+        if "fire_rate_mult" in eff:
+            self.player.fire_rate_mult *= float(eff["fire_rate_mult"])
+        if eff.get("refill_all_ammo"):
+            for wid in self.player.owned_weapons:
+                cfg = WEAPONS[wid]
+                if not cfg["infinite_mag"]:
+                    self.player.ammo[wid] = self.player.get_mag_size(wid)
+                if not cfg.get("infinite_reserve", True):
+                    self.player.reserve_ammo[wid] = self.player.get_max_reserve(wid)
+        if "weapon_id" in eff:
+            new_wid = str(eff["weapon_id"])
+            old_wid = self.player.acquire_weapon(new_wid)
+            if WEAPONS[new_wid].get("exclusive"):
+                self.save.unlock_weapon(new_wid)
+            if old_wid is not None:
+                room.weapon_drop = WeaponDrop(
+                    old_wid, item.x, max(TILE_SIZE * 2.5, item.y - 26)
+                )
+
+        self.floating_texts.append(
+            FloatingText(item.x, item.y - 18, f"已購買：{item.name}", COLORS["text_gold"], life=1.0)
+        )
+        spawn_burst_particles(
+            self.particles,
+            item.x,
+            item.y - 4,
+            COLORS["text_gold"],
+            count=12,
+            speed_min=25.0,
+            speed_max=85.0,
+            life=0.35,
+            size=2,
+        )
+
+    def _handle_boss_shatters(self, shatters: list[dict[str, Any]]) -> None:
+        """處理冰鏡風暴小冰錐碎裂：引發小範圍消彈波與粒子回饋。"""
+        for sh in shatters:
+            sx = float(sh.get("x", 0.0))
+            sy = float(sh.get("y", 0.0))
+            clear_r = float(sh.get("clear_radius", 60.0))
+            col = sh.get("color", COLORS["parry_spark"])
+            clear_r_sq = clear_r * clear_r
+            cleared = 0
+            for eb in self.enemy_bullets:
+                if eb.alive and (eb.x - sx) ** 2 + (eb.y - sy) ** 2 <= clear_r_sq:
+                    eb.alive = False
+                    cleared += 1
+                    spawn_burst_particles(
+                        self.particles, eb.x, eb.y, COLORS["parry_spark"], count=3, speed_min=30.0, speed_max=85.0, life=0.18, size=1
+                    )
+            self.audio.play("parry_bullet")
+            self._add_shake(2.5)
+            spawn_burst_particles(
+                self.particles, sx, sy, col, count=12, speed_min=35.0, speed_max=115.0, life=0.28, size=2
+            )
+            label = f"消彈波 -{cleared}!" if cleared > 0 else "碎冰消彈!"
+            self.floating_texts.append(
+                FloatingText(sx, sy - 10, label, COLORS["parry_spark"], life=0.7)
+            )
+
+    def _maybe_drop_enemy_coin(self, room: Any, x: float, y: float) -> None:
+        if random.random() < COIN_ENEMY_DROP_CHANCE:
+            amount = random.randint(COIN_ENEMY_DROP_MIN, COIN_ENEMY_DROP_MAX)
+            spawn_coin_burst(room.pickups, x, y, amount, orb_count=1)
+
+    def _damage_crate(self, room: Any, crate: Crate) -> None:
+        if crate.take_damage(1):
+            self.audio.play("hit_enemy")
+            spawn_burst_particles(
+                self.particles,
+                crate.x,
+                crate.y,
+                COLORS["crate_wood"],
+                count=8,
+                speed_min=30.0,
+                speed_max=95.0,
+                life=0.28,
+                size=2,
+            )
+            if random.random() < CRATE_AMMO_DROP_CHANCE:
+                room.pickups.append(Pickup("ammo", crate.x, crate.y, value=1))
 
     def _check_door_transition(self) -> None:
         room = self.floor.current_room
@@ -427,22 +980,176 @@ class Game:
         self.player.y = ny
 
         if next_room.room_type in ("combat", "boss") and not next_room.cleared:
-            next_room.spawn_encounters(self.floor.scale)
+            next_room.spawn_encounters(self.floor.scale, self.floor.floor_num)
             next_room.keep_enemies_away_from(self.player.x, self.player.y)
             if next_room.room_type == "boss":
                 self.audio.play("boss_roar")
                 self._add_shake(4.5)
+                b_name = getattr(next_room.boss, "name", "BOSS")
+                b_col = get_biome_for_floor(self.floor.floor_num)["accent"]
                 self.floating_texts.append(
                     FloatingText(
                         next_room.width * 0.5,
                         next_room.height * 0.5 - 24,
-                        "BOSS!",
-                        COLORS["boss_core"],
-                        life=1.0,
+                        f"BOSS：{b_name}!",
+                        b_col,
+                        life=1.2,
                     )
                 )
 
         self._update_camera()
+
+    def _spawn_wine_puddle(self, kind: str, x: float, y: float) -> None:
+        if kind == "water":
+            puddle = {
+                "kind": "water",
+                "x": float(x),
+                "y": float(y),
+                "radius": float(WINE_WATER_RADIUS),
+                "ttl": float(WINE_WATER_DURATION),
+                "max_ttl": float(WINE_WATER_DURATION),
+                "tick_timer": 0.0,
+            }
+        elif kind == "hell":
+            puddle = {
+                "kind": "hell",
+                "x": float(x),
+                "y": float(y),
+                "radius": float(WINE_HELL_RADIUS),
+                "ttl": float(WINE_HELL_DURATION),
+                "max_ttl": float(WINE_HELL_DURATION),
+                "tick_timer": float(WINE_HELL_TICK_INTERVAL),
+            }
+        else:
+            return
+        self.wine_puddles.append(puddle)
+        if len(self.wine_puddles) > 14:
+            self.wine_puddles = self.wine_puddles[-14:]
+        self.audio.play("wine_splash")
+
+    def _trigger_overdrunk(self, room: Any, target: Any, is_boss: bool) -> None:
+        coins = random.randint(WINE_OVERDRUNK_COIN_MIN, WINE_OVERDRUNK_COIN_MAX)
+        spawn_coin_burst(room.pickups, target.x, target.y, coins, orb_count=coins, spread_radius=18.0)
+        self.audio.play("wine_splash")
+        spawn_burst_particles(
+            self.particles,
+            target.x,
+            target.y,
+            COLORS["drunk_bar"],
+            count=12 if is_boss else 8,
+            speed_min=30.0,
+            speed_max=95.0,
+            life=0.35,
+            size=2,
+        )
+        self.floating_texts.append(
+            FloatingText(
+                target.x,
+                target.y - (22 if is_boss else 14),
+                f"過醉眩暈！+{coins}G",
+                COLORS["drunk_bar"],
+                life=0.95,
+            )
+        )
+        self._add_shake(1.8 if is_boss else 1.0)
+
+    def _apply_wine_hit(self, room: Any, bullet: Bullet, target: Any, is_boss: bool) -> None:
+        if bullet.wine_cup in ("water", "hell"):
+            self._spawn_wine_puddle(bullet.wine_cup, bullet.x, bullet.y)
+        if bullet.drunk_add > 0 and hasattr(target, "add_drunk"):
+            if target.add_drunk(bullet.drunk_add):
+                self._trigger_overdrunk(room, target, is_boss)
+
+    def _apply_confucius_hit(
+        self, room: Any, bullet: Bullet, target: Any, boss: Any, is_boss: bool
+    ) -> bool:
+        if bullet.glyph == "ren":
+            if random.random() < CONFUCIUS_REN_HEAL_CHANCE:
+                healed = self.player.heal(1)
+                if healed > 0:
+                    self.audio.play("vampire_heal")
+                    self.floating_texts.append(
+                        FloatingText(
+                            self.player.x,
+                            self.player.y - 18,
+                            "+1 HP (仁)",
+                            COLORS["confucius_ren"],
+                            life=0.7,
+                        )
+                    )
+        elif bullet.glyph == "zhi":
+            target.zhi_mark_timer = max(
+                float(getattr(target, "zhi_mark_timer", 0.0)),
+                float(CONFUCIUS_ZHI_MARK_DURATION),
+            )
+            self.floating_texts.append(
+                FloatingText(
+                    target.x,
+                    target.y - (26 if is_boss else 18),
+                    "智·易傷",
+                    COLORS["confucius_zhi"],
+                    life=0.65,
+                )
+            )
+        elif bullet.glyph == "xin" and bullet.bounces_left > 0:
+            candidates: list[Any] = [
+                e for e in room.enemies if e.alive and id(e) not in bullet.hit_ids
+            ]
+            if boss is not None and boss.alive and id(boss) not in bullet.hit_ids:
+                candidates.append(boss)
+            best = None
+            best_d = float(CONFUCIUS_XIN_BOUNCE_RANGE)
+            for cand in candidates:
+                d = math.hypot(cand.x - bullet.x, cand.y - bullet.y)
+                if 0.0 < d <= best_d:
+                    best_d = d
+                    best = cand
+            if best is not None:
+                spd = math.hypot(bullet.vx, bullet.vy) or 260.0
+                dx = best.x - bullet.x
+                dy = best.y - bullet.y
+                norm = math.hypot(dx, dy) or 1.0
+                bullet.vx = (dx / norm) * spd
+                bullet.vy = (dy / norm) * spd
+                bullet.bounces_left -= 1
+                spawn_burst_particles(
+                    self.particles,
+                    bullet.x,
+                    bullet.y,
+                    COLORS["confucius_xin"],
+                    count=4,
+                    speed_min=25.0,
+                    speed_max=70.0,
+                    life=0.18,
+                    size=2,
+                )
+                return True
+        return False
+
+    def _draw_wine_puddles(self, rcam_x: float, rcam_y: float) -> None:
+        if not self.wine_puddles:
+            return
+        for pd in self.wine_puddles:
+            px = int(round(pd["x"] - rcam_x))
+            py = int(round(pd["y"] - rcam_y))
+            r = max(4, int(round(pd["radius"])))
+            fade = min(1.0, pd["ttl"] / 0.6) if pd["ttl"] < 0.6 else 1.0
+            base_alpha = int(round((115 if pd["kind"] == "water" else 145) * fade))
+            psurf = pygame.Surface((r * 2 + 4, r * 2 + 4), pygame.SRCALPHA)
+            c = r + 2
+            if pd["kind"] == "water":
+                col = (*COLORS["wine_water"], base_alpha)
+                rim = (*COLORS["wine_gold"], min(200, base_alpha + 40))
+            else:
+                col = (*COLORS["wine_hell"], base_alpha)
+                rim = (*COLORS["wine_gold"], min(220, base_alpha + 55))
+            pygame.draw.circle(psurf, col, (c, c), r)
+            pygame.draw.circle(psurf, rim, (c, c), r, 1)
+            phase = self.elapsed_time * 4.5 + pd["x"] * 0.13
+            bx = c + int(round(math.cos(phase) * (r * 0.4)))
+            by = c + int(round(math.sin(phase * 1.2) * (r * 0.3)))
+            pygame.draw.circle(psurf, (255, 250, 225, min(220, base_alpha + 60)), (bx, by), 2)
+            self.canvas.blit(psurf, (px - c, py - c))
 
     def _update(self, dt: float) -> None:
         self._update_mouse_virtual()
@@ -458,10 +1165,18 @@ class Game:
             ft.update(dt)
         self.floating_texts = [ft for ft in self.floating_texts if ft.alive]
 
+        if self.char_select_msg_timer > 0.0:
+            self.char_select_msg_timer = max(0.0, self.char_select_msg_timer - dt)
+            if self.char_select_msg_timer <= 0.0:
+                self.char_select_msg = ""
+
         if self.state != "PLAYING":
             return
 
         self.elapsed_time += dt
+        self.run_elapsed_sec += dt
+        if self._empty_warn_timer > 0.0:
+            self._empty_warn_timer = max(0.0, self._empty_warn_timer - dt)
         room = self.floor.current_room
 
         keys = pygame.key.get_pressed()
@@ -492,64 +1207,280 @@ class Game:
 
         # 按住左鍵射擊／揮砍
         if pygame.mouse.get_pressed()[0]:
-            new_bullets, new_slash, sfx = self.player.try_attack()
-            if sfx:
-                self.audio.play(sfx)
-            if new_bullets:
-                self.player_bullets.extend(new_bullets)
-                if self.player.weapon_id == "shotgun":
-                    self._add_shake(2.6)
-                elif self.player.weapon_id == "rifle":
-                    self._add_shake(0.9)
-                else:
-                    self._add_shake(1.2)
-            if new_slash is not None:
-                self.slashes.append(new_slash)
-                self._add_shake(1.8)
+            cfg_cur = self.player.weapon_cfg
+            if (
+                not cfg_cur["infinite_mag"]
+                and not self.player.reloading
+                and self.player.ammo.get(self.player.weapon_id, 0) <= 0
+                and not self.player.has_reserve_for_reload()
+            ):
+                if self._empty_warn_timer <= 0.0:
+                    self._empty_warn_timer = 0.65
+                    self.floating_texts.append(
+                        FloatingText(
+                            self.player.x,
+                            self.player.y - 16,
+                            "彈藥耗盡！",
+                            COLORS["hp_fill"],
+                            life=0.65,
+                        )
+                    )
+            else:
+                new_bullets, new_slash, sfx = self.player.try_attack()
+                if sfx:
+                    self.audio.play(sfx)
+                if self.player.wine_last_notice:
+                    n_col = (
+                        COLORS["confucius_ren"]
+                        if self.player.weapon_id == "analects_of_confucius"
+                        else COLORS["wine_gold"]
+                    )
+                    self.floating_texts.append(
+                        FloatingText(
+                            self.player.x,
+                            self.player.y - 20,
+                            self.player.wine_last_notice,
+                            n_col,
+                            life=0.95,
+                        )
+                    )
+                    self.player.wine_last_notice = ""
+                if self.player.wine_candle_pulse:
+                    self.player.wine_candle_pulse = False
+                    cleared_n = 0
+                    for eb in self.enemy_bullets:
+                        if eb.alive and math.hypot(eb.x - self.player.x, eb.y - self.player.y) <= WINE_CANDLE_CLEAR_RADIUS:
+                            eb.alive = False
+                            cleared_n += 1
+                            spawn_burst_particles(
+                                self.particles, eb.x, eb.y, COLORS["wine_gold"], count=4, speed_min=30.0, speed_max=85.0, life=0.22, size=2
+                            )
+                    self.audio.play("wine_splash")
+                    spawn_burst_particles(
+                        self.particles, self.player.x, self.player.y, COLORS["wine_hell"], count=12, speed_min=35.0, speed_max=110.0, life=0.3, size=2
+                    )
+                    if cleared_n > 0:
+                        self.floating_texts.append(
+                            FloatingText(
+                                self.player.x,
+                                self.player.y - 28,
+                                f"燭焰消彈 ×{cleared_n}",
+                                COLORS["wine_gold"],
+                                life=0.85,
+                            )
+                        )
+                if new_bullets:
+                    self.player_bullets.extend(new_bullets)
+                    if self.player.weapon_id == "shotgun":
+                        self._add_shake(2.6)
+                    elif self.player.weapon_id == "rifle":
+                        self._add_shake(0.9)
+                    elif self.player.weapon_id == "fams_wine":
+                        self._add_shake(1.3)
+                    elif self.player.weapon_id == "analects_of_confucius":
+                        self._add_shake(0.8)
+                    else:
+                        self._add_shake(1.2)
+                if new_slash is not None:
+                    self.slashes.append(new_slash)
+                    self._add_shake(1.8)
 
-        # 玩家子彈更新與判定
+        # 玩家子彈更新與判定（支援穿透 + 緩速 + Boss 白盾）
         boss = room.boss if (room.boss is not None and room.boss.alive) else None
+        homing_targets: list[tuple[float, float]] = [
+            (e.x, e.y) for e in room.enemies if e.alive
+        ]
+        if boss is not None and boss.alive:
+            homing_targets.append((boss.x, boss.y))
+
         for b in self.player_bullets:
-            hit_wall = b.update(dt, room.is_solid_for_bullet)
+            if b.homing:
+                hit_wall = b.update_homing(dt, homing_targets, room.is_solid_for_bullet)
+            else:
+                hit_wall = b.update(dt, room.is_solid_for_bullet)
             if hit_wall:
+                if b.wine_cup in ("water", "hell"):
+                    self._spawn_wine_puddle(b.wine_cup, b.x, b.y)
                 spawn_burst_particles(
                     self.particles, b.x, b.y, COLORS["text_dim"], count=3, speed_min=20.0, speed_max=60.0, life=0.18, size=1
                 )
                 continue
+
+            # 《孔子的論語》「禮」字子彈飛行途中清除敵方彈幕
+            if b.clear_bullet_radius > 0.0:
+                cleared_any = False
+                for eb in self.enemy_bullets:
+                    if eb.alive and math.hypot(eb.x - b.x, eb.y - b.y) <= b.clear_bullet_radius:
+                        eb.alive = False
+                        cleared_any = True
+                        spawn_burst_particles(
+                            self.particles, eb.x, eb.y, COLORS["confucius_li"], count=4, speed_min=30.0, speed_max=80.0, life=0.2, size=2
+                        )
+                if cleared_any:
+                    self.audio.play("parry_bullet")
+
             b_rect = b.rect
-            hit = False
+
+            # 木箱碰撞：穿透彈打碎木箱後可繼續前進
+            for cr in room.crates:
+                if cr.alive and id(cr) not in b.hit_ids and b_rect.colliderect(cr.rect):
+                    b.hit_ids.add(id(cr))
+                    self._damage_crate(room, cr)
+                    if b.pierce <= 0:
+                        b.alive = False
+                        break
+            if not b.alive:
+                continue
+
+            # 小怪碰撞：支援穿透 + 緩速
             for e in room.enemies:
-                if not e.alive:
+                if not e.alive or id(e) in b.hit_ids:
                     continue
                 if b_rect.colliderect(e.rect):
-                    b.alive = False
-                    hit = True
+                    b.hit_ids.add(id(e))
                     self.audio.play("hit_enemy")
                     spd = math.hypot(b.vx, b.vy) or 1.0
-                    killed = e.take_damage(b.damage, (b.vx / spd) * 110.0, (b.vy / spd) * 110.0)
+                    zhi_mult = 1.18 if getattr(e, "zhi_mark_timer", 0.0) > 0.0 else 1.0
+                    hit_dmg = max(1, int(round(b.damage * b.crit_mult * zhi_mult)))
+                    killed = e.take_damage(hit_dmg, (b.vx / spd) * 110.0, (b.vy / spd) * 110.0)
+                    if b.slow_duration > 0.0:
+                        e.apply_slow(b.slow_ratio, b.slow_duration)
+                        spawn_burst_particles(
+                            self.particles,
+                            e.x,
+                            e.y,
+                            COLORS["slow_frost"],
+                            count=3,
+                            speed_min=20.0,
+                            speed_max=55.0,
+                            life=0.22,
+                            size=2,
+                        )
+                    if b.heal_on_hit > 0:
+                        self.player.heal(b.heal_on_hit)
+                        self.audio.play("vampire_heal")
+                        self.floating_texts.append(
+                            FloatingText(self.player.x, self.player.y - 16, f"+{b.heal_on_hit} HP", COLORS["vampire_heal"], life=0.65)
+                        )
+                    if b.wine_cup:
+                        self._apply_wine_hit(room, b, e, is_boss=False)
+                    bounced = False
+                    if b.glyph:
+                        bounced = self._apply_confucius_hit(room, b, e, boss, is_boss=False)
+                    dmg_col = (
+                        CONFUCIUS_GLYPH_COLORS.get(b.glyph, COLORS["text_gold"])
+                        if b.glyph
+                        else (COLORS["magma_overheat"] if hit_dmg > b.damage else COLORS["text_gold"])
+                    )
                     self.floating_texts.append(
-                        FloatingText(e.x, e.y - 10, f"-{b.damage}", COLORS["text_gold"], life=0.55)
+                        FloatingText(e.x, e.y - 10, f"-{hit_dmg}", dmg_col, life=0.55)
                     )
                     spawn_burst_particles(
                         self.particles, b.x, b.y, e.cfg["color"], count=4, speed_min=30.0, speed_max=85.0, life=0.22, size=2
                     )
                     if killed:
                         self.kills += 1
+                        self.run_kills += 1
+                        self._maybe_drop_enemy_coin(room, e.x, e.y)
                         self._add_shake(2.2)
                         spawn_burst_particles(
                             self.particles, e.x, e.y, e.cfg["color"], count=10, speed_min=40.0, speed_max=115.0, life=0.35, size=3
                         )
-                    break
-            if not hit and boss is not None and boss.alive and b_rect.colliderect(boss.rect):
-                b.alive = False
+                    if bounced:
+                        break
+                    if b.pierce > 0:
+                        b.pierce -= 1
+                    else:
+                        b.alive = False
+                        break
+
+            # Boss 可擊碎召喚物（如冰鏡風暴小冰錐）
+            if b.alive and boss is not None and boss.alive and hasattr(boss, "hit_destructible"):
+                shatters = boss.hit_destructible(b_rect, b.damage)
+                if shatters:
+                    self._handle_boss_shatters(shatters)
+                    self.audio.play("hit_enemy")
+                    if b.pierce > 0:
+                        b.pierce -= 1
+                    else:
+                        b.alive = False
+                        continue
+                elif getattr(boss, "last_destructible_hit", False):
+                    self.audio.play("hit_enemy")
+                    spawn_burst_particles(
+                        self.particles, b.x, b.y, COLORS["slow_frost"], count=4, speed_min=25.0, speed_max=70.0, life=0.18, size=2
+                    )
+                    if b.pierce > 0:
+                        b.pierce -= 1
+                    else:
+                        b.alive = False
+                        continue
+
+            # Boss 碰撞：防穿透重複判定 + 緩速 + 白盾跳字與轉階展開提示
+            if b.alive and boss is not None and boss.alive and id(boss) not in b.hit_ids and b_rect.colliderect(boss.rect):
+                b.hit_ids.add(id(boss))
                 self.audio.play("hit_enemy")
                 prev_phase = boss.phase
+                had_shield = getattr(boss, "shield", 0) > 0
                 spd = math.hypot(b.vx, b.vy) or 1.0
-                killed = boss.take_damage(b.damage, (b.vx / spd) * 80.0, (b.vy / spd) * 80.0)
+                sh_mult = b.shield_mult if had_shield else 1.0
+                hit_dmg = max(1, int(round(b.damage * b.crit_mult * sh_mult)))
+                killed = boss.take_damage(hit_dmg, (b.vx / spd) * 80.0, (b.vy / spd) * 80.0)
+                if b.slow_duration > 0.0 and hasattr(boss, "apply_slow"):
+                    slow_pct = max(0.0, 1.0 - b.slow_ratio)
+                    if boss.apply_slow(slow_pct, b.slow_duration):
+                        spawn_burst_particles(
+                            self.particles,
+                            b.x,
+                            b.y,
+                            COLORS["slow_frost"],
+                            count=3,
+                            speed_min=20.0,
+                            speed_max=55.0,
+                            life=0.22,
+                            size=2,
+                        )
+                if b.heal_on_hit > 0:
+                    self.player.heal(b.heal_on_hit)
+                    self.audio.play("vampire_heal")
+                    self.floating_texts.append(
+                        FloatingText(self.player.x, self.player.y - 16, f"+{b.heal_on_hit} HP", COLORS["vampire_heal"], life=0.65)
+                    )
                 if boss.phase > prev_phase:
                     self.audio.play("boss_roar")
+                    self.floating_texts.append(
+                        FloatingText(boss.x, boss.y - 24, "二階！白盾展開", COLORS["boss_shield"], life=1.0)
+                    )
+                    spawn_burst_particles(
+                        self.particles,
+                        boss.x,
+                        boss.y,
+                        COLORS["boss_shield"],
+                        count=16,
+                        speed_min=35.0,
+                        speed_max=110.0,
+                        life=0.35,
+                        size=2,
+                    )
+                if b.wine_cup:
+                    self._apply_wine_hit(room, b, boss, is_boss=True)
+                bounced_b = False
+                if b.glyph:
+                    bounced_b = self._apply_confucius_hit(room, b, boss, boss, is_boss=True)
+                shown_dmg = getattr(boss, "last_damage_taken", hit_dmg)
+                if shown_dmg <= 0:
+                    shown_dmg = hit_dmg
+                dmg_col = (
+                    COLORS["boss_shield"]
+                    if had_shield
+                    else (
+                        CONFUCIUS_GLYPH_COLORS.get(b.glyph, COLORS["text_gold"])
+                        if b.glyph
+                        else (COLORS["magma_overheat"] if shown_dmg > b.damage else COLORS["text_gold"])
+                    )
+                )
                 self.floating_texts.append(
-                    FloatingText(b.x, b.y - 8, f"-{b.damage}", COLORS["text_gold"], life=0.55)
+                    FloatingText(b.x, b.y - 8, f"-{shown_dmg}", dmg_col, life=0.55)
                 )
                 spawn_burst_particles(
                     self.particles, b.x, b.y, COLORS["boss_core"], count=4, speed_min=30.0, speed_max=85.0, life=0.22, size=2
@@ -557,10 +1488,16 @@ class Game:
                 if killed:
                     self.kills += 1
                     self.bosses_defeated += 1
+                    self.run_boss_kills += 1
                     self._add_shake(6.0)
                     spawn_burst_particles(
                         self.particles, boss.x, boss.y, COLORS["boss_core"], count=26, speed_min=45.0, speed_max=145.0, life=0.55, size=3
                     )
+                if not bounced_b:
+                    if b.pierce > 0:
+                        b.pierce -= 1
+                    else:
+                        b.alive = False
 
         # 吸血鬼刀揮砍
         for s in self.slashes:
@@ -573,6 +1510,30 @@ class Game:
                         self.particles, eb.x, eb.y, COLORS["parry_spark"], count=5, speed_min=45.0, speed_max=120.0, life=0.22, size=2
                     )
 
+            if boss is not None and boss.alive and hasattr(boss, "try_parry_slash"):
+                parried = boss.try_parry_slash(s)
+                if parried:
+                    self.audio.play("parry_bullet")
+                    for ppx, ppy in parried:
+                        spawn_burst_particles(
+                            self.particles, ppx, ppy, COLORS["parry_spark"], count=6, speed_min=45.0, speed_max=125.0, life=0.24, size=2
+                        )
+                    self.floating_texts.append(
+                        FloatingText(self.player.x, self.player.y - 16, "格擋!", COLORS["parry_spark"], life=0.6)
+                    )
+
+            if boss is not None and boss.alive and hasattr(boss, "hit_destructible"):
+                sr = int(round(s.radius))
+                s_rect = pygame.Rect(int(round(s.x - sr)), int(round(s.y - sr)), sr * 2, sr * 2)
+                shatters = boss.hit_destructible(s_rect, s.damage, covers_fn=s.covers, hit_ids=s.hit_enemy_ids)
+                if shatters:
+                    self._handle_boss_shatters(shatters)
+
+            for cr in room.crates:
+                if cr.alive and id(cr) not in s.hit_enemy_ids and s.covers(cr.x, cr.y):
+                    s.hit_enemy_ids.add(id(cr))
+                    self._damage_crate(room, cr)
+
             hit_targets: list[tuple[Any, bool]] = [(e, False) for e in room.enemies if e.alive]
             if boss is not None and boss.alive:
                 hit_targets.append((boss, True))
@@ -584,6 +1545,7 @@ class Game:
                     s.hit_enemy_ids.add(id(target))
                     self.audio.play("hit_enemy")
                     prev_phase = target.phase if is_boss else 1
+                    had_shield = is_boss and getattr(target, "shield", 0) > 0
                     dx = target.x - self.player.x
                     dy = target.y - self.player.y
                     d = math.hypot(dx, dy) or 1.0
@@ -592,9 +1554,27 @@ class Game:
                     )
                     if is_boss and target.phase > prev_phase:
                         self.audio.play("boss_roar")
+                        self.floating_texts.append(
+                            FloatingText(target.x, target.y - 24, "二階！白盾展開", COLORS["boss_shield"], life=1.0)
+                        )
+                        spawn_burst_particles(
+                            self.particles,
+                            target.x,
+                            target.y,
+                            COLORS["boss_shield"],
+                            count=16,
+                            speed_min=35.0,
+                            speed_max=110.0,
+                            life=0.35,
+                            size=2,
+                        )
                     self._add_shake(2.0)
+                    shown_dmg = getattr(target, "last_damage_taken", s.damage) if is_boss else s.damage
+                    if shown_dmg <= 0:
+                        shown_dmg = s.damage
+                    dmg_col = COLORS["boss_shield"] if had_shield else (COLORS["magma_overheat"] if is_boss and shown_dmg > s.damage else COLORS["slash_core"])
                     self.floating_texts.append(
-                        FloatingText(target.x, target.y - 10, f"-{s.damage}", COLORS["slash_core"], life=0.6)
+                        FloatingText(target.x, target.y - 10, f"-{shown_dmg}", dmg_col, life=0.6)
                     )
                     spawn_burst_particles(
                         self.particles, target.x, target.y, COLORS["slash_edge"], count=6, speed_min=35.0, speed_max=95.0, life=0.24, size=2
@@ -603,11 +1583,14 @@ class Game:
                         self.kills += 1
                         if is_boss:
                             self.bosses_defeated += 1
+                            self.run_boss_kills += 1
                             self._add_shake(6.0)
                             spawn_burst_particles(
                                 self.particles, target.x, target.y, COLORS["boss_core"], count=26, speed_min=45.0, speed_max=145.0, life=0.55, size=3
                             )
                         else:
+                            self.run_kills += 1
+                            self._maybe_drop_enemy_coin(room, target.x, target.y)
                             spawn_burst_particles(
                                 self.particles, target.x, target.y, target.cfg["color"], count=10, speed_min=40.0, speed_max=115.0, life=0.35, size=3
                             )
@@ -640,8 +1623,14 @@ class Game:
             room.clamp_entity_inside(boss)
             if spawned:
                 self.enemy_bullets.extend(spawned)
-            if p_rect.colliderect(boss.rect):
-                self._damage_player(boss.current_contact_damage)
+            if self.player.hp > 0 and p_rect.colliderect(boss.rect):
+                cdmg = boss.current_contact_damage
+                if cdmg > 0:
+                    self._damage_player(cdmg)
+            if self.player.hp > 0 and hasattr(boss, "get_hazard_damage"):
+                hdmg = boss.get_hazard_damage(p_rect)
+                if hdmg > 0:
+                    self._damage_player(hdmg)
 
         # 敵方子彈
         for eb in self.enemy_bullets:
@@ -656,31 +1645,177 @@ class Game:
                 eb.alive = False
                 self._damage_player(eb.damage)
 
-        # 清理敵人並檢查清房解鎖
+        # M9：《法姆的酒》地面水窪／地獄火池更新
+        if self.wine_puddles:
+            alive_puddles: list[dict[str, Any]] = []
+            for pd in self.wine_puddles:
+                pd["ttl"] -= dt
+                if pd["ttl"] <= 0.0:
+                    continue
+                px_p, py_p, pr_p = pd["x"], pd["y"], pd["radius"]
+                if pd["kind"] == "water":
+                    for e in room.enemies:
+                        if e.alive and math.hypot(e.x - px_p, e.y - py_p) <= pr_p + 6.0:
+                            e.apply_slow(0.55, 0.25)
+                    if boss is not None and boss.alive and hasattr(boss, "apply_slow"):
+                        if math.hypot(boss.x - px_p, boss.y - py_p) <= pr_p + 12.0:
+                            boss.apply_slow(0.45, 0.25)
+                elif pd["kind"] == "hell":
+                    pd["tick_timer"] -= dt
+                    if pd["tick_timer"] <= 0.0:
+                        pd["tick_timer"] = float(WINE_HELL_TICK_INTERVAL)
+                        for e in room.enemies:
+                            if e.alive and math.hypot(e.x - px_p, e.y - py_p) <= pr_p + 6.0:
+                                killed_p = e.take_damage(WINE_HELL_TICK_DAMAGE, 0.0, 0.0)
+                                self.floating_texts.append(
+                                    FloatingText(e.x, e.y - 10, f"-{WINE_HELL_TICK_DAMAGE}", COLORS["wine_hell"], life=0.45)
+                                )
+                                if hasattr(e, "add_drunk") and e.add_drunk(WINE_HELL_DRUNK_TICK):
+                                    self._trigger_overdrunk(room, e, is_boss=False)
+                                if killed_p:
+                                    self.kills += 1
+                                    self.run_kills += 1
+                                    self._maybe_drop_enemy_coin(room, e.x, e.y)
+                                    spawn_burst_particles(
+                                        self.particles, e.x, e.y, e.cfg["color"], count=8, speed_min=30.0, speed_max=95.0, life=0.3, size=2
+                                    )
+                        if boss is not None and boss.alive and math.hypot(boss.x - px_p, boss.y - py_p) <= pr_p + 12.0:
+                            killed_bp = boss.take_damage(WINE_HELL_TICK_DAMAGE, 0.0, 0.0)
+                            shown_bp = getattr(boss, "last_damage_taken", WINE_HELL_TICK_DAMAGE)
+                            self.floating_texts.append(
+                                FloatingText(boss.x, boss.y - 16, f"-{shown_bp}", COLORS["wine_hell"], life=0.45)
+                            )
+                            if hasattr(boss, "add_drunk") and boss.add_drunk(WINE_HELL_DRUNK_TICK):
+                                self._trigger_overdrunk(room, boss, is_boss=True)
+                            if killed_bp:
+                                self.kills += 1
+                                self.bosses_defeated += 1
+                                self.run_boss_kills += 1
+                                self._add_shake(6.0)
+                                spawn_burst_particles(
+                                    self.particles, boss.x, boss.y, COLORS["boss_core"], count=26, speed_min=45.0, speed_max=145.0, life=0.55, size=3
+                                )
+                alive_puddles.append(pd)
+            self.wine_puddles = alive_puddles
+
+        # M9：《孔子的論語》環繞竹簡護體消彈＆傷害
+        if self.player.bamboo_slips_timer > 0.0 and self.player.bamboo_slips_count > 0:
+            slip_n = self.player.bamboo_slips_count
+            for si in range(slip_n):
+                ang = self.player.bamboo_slips_angle + si * (math.tau / slip_n)
+                sx_w = self.player.x + math.cos(ang) * CONFUCIUS_SLIP_ORBIT_RADIUS
+                sy_w = self.player.y - 1.0 + math.sin(ang) * CONFUCIUS_SLIP_ORBIT_RADIUS
+                for eb in self.enemy_bullets:
+                    if eb.alive and math.hypot(eb.x - sx_w, eb.y - sy_w) <= 8.5:
+                        eb.alive = False
+                        self.audio.play("parry_bullet")
+                        spawn_burst_particles(
+                            self.particles, eb.x, eb.y, COLORS["bamboo_slip"], count=4, speed_min=30.0, speed_max=85.0, life=0.2, size=2
+                        )
+                slip_targets: list[tuple[Any, bool]] = [(e, False) for e in room.enemies if e.alive]
+                if boss is not None and boss.alive:
+                    slip_targets.append((boss, True))
+                for tgt, is_b in slip_targets:
+                    tid = id(tgt)
+                    if tid in self.player.bamboo_slip_hit_cd:
+                        continue
+                    hit_r = 16.0 if is_b else 11.0
+                    if math.hypot(tgt.x - sx_w, tgt.y - sy_w) <= hit_r:
+                        self.player.bamboo_slip_hit_cd[tid] = 0.35
+                        dx_s = tgt.x - self.player.x
+                        dy_s = tgt.y - self.player.y
+                        dn_s = math.hypot(dx_s, dy_s) or 1.0
+                        killed_s = tgt.take_damage(6, (dx_s / dn_s) * 90.0, (dy_s / dn_s) * 90.0)
+                        self.audio.play("hit_enemy")
+                        self.floating_texts.append(
+                            FloatingText(tgt.x, tgt.y - 12, "-6", COLORS["bamboo_slip"], life=0.5)
+                        )
+                        if killed_s:
+                            self.kills += 1
+                            if is_b:
+                                self.bosses_defeated += 1
+                                self.run_boss_kills += 1
+                                self._add_shake(6.0)
+                            else:
+                                self.run_kills += 1
+                                self._maybe_drop_enemy_coin(room, tgt.x, tgt.y)
+
+        # 清理敵人、觸發第 2 波並檢查清房解鎖
         room.enemies = [e for e in room.enemies if e.alive]
+        room.crates = [cr for cr in room.crates if cr.alive]
+        if (
+            room.room_type == "combat"
+            and not room.cleared
+            and room.spawned
+            and not room.enemies
+        ):
+            if room.spawn_next_wave(self.player.x, self.player.y):
+                self.audio.play("door_unlock")
+                self.floating_texts.append(
+                    FloatingText(
+                        self.player.x,
+                        self.player.y - 20,
+                        f"第 {room.wave} 波來襲！",
+                        COLORS["text_gold"],
+                        life=1.0,
+                    )
+                )
+                for e in room.enemies:
+                    spawn_burst_particles(
+                        self.particles,
+                        e.x,
+                        e.y,
+                        e.cfg["color"],
+                        count=6,
+                        speed_min=20.0,
+                        speed_max=65.0,
+                        life=0.25,
+                        size=2,
+                    )
+
         if not room.cleared and room.is_encounter_cleared():
             self._on_room_cleared(room)
 
-        # 傳送門動畫與掉落物拾取
+        # 傳送門、地面武器、商店商品動畫與掉落物拾取
         if room.portal is not None:
             room.portal.update(dt)
+        if room.weapon_drop is not None:
+            room.weapon_drop.update(dt)
+        for item in room.shop_items:
+            item.update(dt)
 
         for pk in room.pickups:
             if not pk.alive:
                 continue
-            pk.update(dt, self.player.x, self.player.y)
+            pull_ok = self.player.needs_ammo() if pk.kind == "ammo" else True
+            pk.update(dt, self.player.x, self.player.y, pull_allowed=pull_ok)
             if math.hypot(pk.x - self.player.x, pk.y - self.player.y) <= 12.0:
-                pk.alive = False
-                if pk.kind == "hp":
+                if pk.kind == "coin":
+                    pk.alive = False
+                    self.run_coins += pk.value
+                    txt = f"+{pk.value}G"
+                    col = COLORS["text_gold"]
+                elif pk.kind == "ammo":
+                    added = self.player.add_ammo_pack(self.floor.floor_num)
+                    if not added:
+                        continue
+                    pk.alive = False
+                    self.audio.play("reload_done")
+                    parts = [f"{WEAPONS[w]['name'][:2]}+{amt}" for w, amt in added.items()]
+                    txt = "備彈 " + " ".join(parts)
+                    col = COLORS["ammo_fill"]
+                elif pk.kind == "hp":
+                    pk.alive = False
                     healed = self.player.heal(pk.value)
                     txt = f"+{healed if healed > 0 else pk.value} HP"
                     col = COLORS["vampire_heal"]
                 else:
+                    pk.alive = False
                     self.player.shield = min(self.player.max_shield, self.player.shield + pk.value)
                     txt = f"+{pk.value} SH"
                     col = COLORS["shield_fill"]
                 self.floating_texts.append(
-                    FloatingText(self.player.x, self.player.y - 16, txt, col, life=0.7)
+                    FloatingText(self.player.x, self.player.y - 16, txt, col, life=0.75)
                 )
         room.pickups = [pk for pk in room.pickups if pk.alive]
 
@@ -692,11 +1827,13 @@ class Game:
 
     def _draw_room(self, ox: int, oy: int) -> None:
         room = self.floor.current_room
-        floor_0 = self.sprites.get("tile_floor_0")
-        floor_1 = self.sprites.get("tile_floor_1")
-        wall_tile = self.sprites.get("tile_wall")
+        biome_id = get_biome_for_floor(self.floor.floor_num)["id"]
+        floor_0 = self.biome_tiles.get_tile(biome_id, "tile_floor_0")
+        floor_1 = self.biome_tiles.get_tile(biome_id, "tile_floor_1")
+        wall_tile = self.biome_tiles.get_tile(biome_id, "tile_wall")
         door_open = self.sprites.get("tile_door_open")
         door_locked = self.sprites.get("tile_door_locked")
+        pillar_tile = self.biome_tiles.get_tile(biome_id, "tile_pillar")
 
         for r in range(room.rows):
             for c in range(room.cols):
@@ -707,25 +1844,59 @@ class Game:
                     self.canvas.blit(wall_tile, (px, py))
                 elif tile == 2:
                     self.canvas.blit(door_locked if room.locked else door_open, (px, py))
+                elif tile == 3:
+                    self.canvas.blit(pillar_tile, (px, py))
                 else:
-                    f_img = floor_1 if (r * 7 + c * 13) % 5 == 0 else floor_0
+                    if biome_id == "magma":
+                        use_alt = ((r * 31 + c * 17 + r * c * 7) & 15) == 0
+                    else:
+                        use_alt = (r * 7 + c * 13) % 5 == 0
+                    f_img = floor_1 if use_alt else floor_0
                     self.canvas.blit(f_img, (px, py))
 
     def _draw_interact_prompt(self, rcam_x: float, rcam_y: float) -> None:
         room = self.floor.current_room
         prompt = None
+        prompt_col = COLORS["text_gold"]
         tx, ty = 0.0, 0.0
         if room.chest is not None and not room.chest.opened:
             if math.hypot(self.player.x - room.chest.x, self.player.y - room.chest.y) <= INTERACT_RADIUS:
-                prompt = "[E] OPEN CHEST"
+                prompt = "[E] 開啟寶箱"
                 tx, ty = room.chest.x, room.chest.y - 16
-        elif room.portal is not None:
+        else:
+            for item in room.shop_items:
+                if item.purchased:
+                    continue
+                if math.hypot(self.player.x - item.x, self.player.y - item.y) <= SHOP_INTERACT_RADIUS:
+                    eff = item.effect
+                    if "weapon_id" in eff and str(eff["weapon_id"]) in self.player.owned_weapons:
+                        prompt = f"已持有：{item.name}"
+                        prompt_col = COLORS["text_dim"]
+                    else:
+                        prompt = f"[E] 購買 {item.name} ({item.price}G)"
+                        prompt_col = COLORS["text_gold"] if self.run_coins >= item.price else COLORS["hp_fill"]
+                    tx, ty = item.x, item.y - 22
+                    break
+
+        if prompt is None and room.weapon_drop is not None and math.hypot(
+            self.player.x - room.weapon_drop.x, self.player.y - room.weapon_drop.y
+        ) <= WEAPON_PICKUP_RADIUS:
+            wname = room.weapon_drop.weapon_cfg["name"]
+            if room.weapon_drop.weapon_id in self.player.owned_weapons:
+                prompt = f"已持有：{wname}"
+                prompt_col = COLORS["text_dim"]
+            else:
+                action = "拾取武器" if len(self.player.owned_weapons) < 4 else "替換武器"
+                prompt = f"[E] {action}：{wname}"
+                prompt_col = COLORS["weapon_drop_glow"]
+            tx, ty = room.weapon_drop.x, room.weapon_drop.y - 18
+        elif prompt is None and room.portal is not None:
             if math.hypot(self.player.x - room.portal.x, self.player.y - room.portal.y) <= PORTAL_RADIUS + 12.0:
-                prompt = "[E] ENTER PORTAL"
+                prompt = "[E] 進入傳送門"
                 tx, ty = room.portal.x, room.portal.y - 16
 
         if prompt:
-            lbl = self.font_sm.render(prompt, True, COLORS["text_gold"])
+            lbl = self.font_sm.render(prompt, True, prompt_col)
             rect = lbl.get_rect(center=(int(round(tx - rcam_x)), int(round(ty - rcam_y))))
             self.canvas.blit(self.font_sm.render(prompt, True, COLORS["bg"]), rect.move(1, 1))
             self.canvas.blit(lbl, rect)
@@ -761,7 +1932,7 @@ class Game:
         p = self.player
         room = self.floor.current_room
 
-        # 左上角：血條、護盾條、衝刺冷卻條、樓層資訊
+        # 左上角：血條、護盾條、衝刺冷卻條、Q 技能條、樓層生態資訊
         bar_x, bar_w, bar_h = 8, 76, 7
         self._draw_bar(bar_x, 8, bar_w, bar_h, p.hp / max(1, p.max_hp), COLORS["hp_fill"], COLORS["hp_bg"])
         self.canvas.blit(self.font_sm.render(f"HP {p.hp}/{p.max_hp}", True, COLORS["text"]), (bar_x + bar_w + 4, 7))
@@ -774,40 +1945,124 @@ class Game:
         self._draw_bar(bar_x, 28, bar_w, 5, dash_ratio, dash_color, COLORS["reload_bg"])
         self.canvas.blit(self.font_sm.render("DASH OK" if dash_ratio >= 1.0 else "DASH CD", True, COLORS["text_dim"]), (bar_x + bar_w + 4, 26))
 
-        floor_label = f"F{self.floor.floor_num}" + (" ENDLESS" if self.floor.scale["is_endless"] else f"/{MAIN_FLOORS}")
-        self.canvas.blit(self.font_sm.render(f"{floor_label}  {room.room_type.upper()}", True, COLORS["text_gold"]), (bar_x, 38))
+        # Q 主動技能冷卻／持續條
+        if p.skill_buff_active:
+            q_ratio = p.skill_buff_progress
+            q_col = COLORS["text_gold"]
+            q_txt = f"[Q] {p.skill_name} 發動 {p.skill_buff_timer:.1f}s"
+        elif p.skill_ready:
+            q_ratio = 1.0
+            q_col = p.char_cfg["accent_color"]
+            q_txt = f"[Q] {p.skill_name} 就緒"
+        else:
+            q_ratio = p.skill_cooldown_progress
+            q_col = COLORS["text_dim"]
+            q_txt = f"[Q] {p.skill_name} 冷卻 {p.skill_cooldown_timer:.1f}s"
+        self._draw_bar(bar_x, 37, bar_w, 5, q_ratio, q_col, COLORS["reload_bg"])
+        self.canvas.blit(self.font_sm.render(q_txt, True, q_col), (bar_x + bar_w + 4, 34))
 
-        # 右上角：當前武器與彈匣／換彈條
+        biome = get_biome_for_floor(self.floor.floor_num)
+        floor_label = f"F{self.floor.floor_num}" + (" ENDLESS" if self.floor.scale["is_endless"] else f"/{MAIN_FLOORS}")
+        wave_tag = ""
+        if room.room_type == "combat" and room.spawned and not room.cleared:
+            wave_tag = f" W{room.wave}/{room.total_waves}"
+        self.canvas.blit(
+            self.font_sm.render(f"{floor_label} {biome['name']} {room.room_type.upper()}{wave_tag}", True, COLORS["text_gold"]),
+            (bar_x, 47),
+        )
+        self.canvas.blit(self.font_sm.render(f"金幣：{self.run_coins}", True, COLORS["text_gold"]), (bar_x, 60))
+
+        # 右上角：當前武器與彈匣／備彈／換彈條
         cfg = p.weapon_cfg
-        w_txt = self.font_md.render(f"[{cfg['key']}] {p.weapon_id.upper()}", True, COLORS["text"])
-        self.canvas.blit(w_txt, w_txt.get_rect(topright=(VIRTUAL_WIDTH - 8, 7)))
+        slot_num = p.weapon_index + 1
+        w_col = COLORS["weapon_drop_glow"] if cfg.get("exclusive") else COLORS["text"]
+        w_txt = self.font_md.render(f"[{slot_num}] {cfg['name']}", True, w_col)
+        self.canvas.blit(w_txt, w_txt.get_rect(topright=(VIRTUAL_WIDTH - 8, 6)))
 
         if cfg["infinite_mag"]:
-            ammo_str = "AMMO: INF"
+            ammo_str = "彈藥: 無限"
+            ammo_col = COLORS["text_dim"]
         elif p.reloading:
-            ammo_str = "RELOADING..."
+            ammo_str = "換彈中..."
+            ammo_col = COLORS["text_gold"]
+        elif cfg.get("infinite_reserve", True):
+            ammo_str = f"彈匣 / 備彈: {p.ammo[p.weapon_id]} / ∞"
+            ammo_col = COLORS["text_dim"]
         else:
-            ammo_str = f"AMMO: {p.ammo[p.weapon_id]}/{cfg['mag_size']}"
+            cur_mag = p.ammo[p.weapon_id]
+            cur_res = p.reserve_ammo.get(p.weapon_id, 0)
+            ammo_str = f"彈匣 / 備彈: {cur_mag} / {cur_res}"
+            ammo_col = COLORS["hp_fill"] if (cur_mag == 0 and cur_res == 0) else COLORS["text_dim"]
 
-        ammo_txt = self.font_sm.render(ammo_str, True, COLORS["text_gold"] if p.reloading else COLORS["text_dim"])
-        self.canvas.blit(ammo_txt, ammo_txt.get_rect(topright=(VIRTUAL_WIDTH - 8, 22)))
+        ammo_txt = self.font_sm.render(ammo_str, True, ammo_col)
+        self.canvas.blit(ammo_txt, ammo_txt.get_rect(topright=(VIRTUAL_WIDTH - 8, 23)))
 
-        minimap_top = 34
+        minimap_top = 37
         if p.reloading:
-            self._draw_bar(VIRTUAL_WIDTH - 78, 33, 70, 5, p.reload_progress, COLORS["reload_fill"], COLORS["reload_bg"])
-            minimap_top = 42
+            self._draw_bar(VIRTUAL_WIDTH - 78, 36, 70, 5, p.reload_progress, COLORS["reload_fill"], COLORS["reload_bg"])
+            minimap_top = 45
+
+        # M9 傳說武器狀態標籤
+        if p.weapon_id == "fams_wine":
+            cup = p.wine_current_cup
+            cup_lbl = WINE_CUP_LABELS.get(cup, cup)
+            cup_col = {
+                "water": COLORS["wine_water"],
+                "hell": COLORS["wine_hell"],
+                "pukey": COLORS["pukey_pink"],
+            }.get(cup, COLORS["wine_gold"])
+            cup_surf = self.font_sm.render(f"下杯：{cup_lbl}", True, cup_col)
+            self.canvas.blit(cup_surf, cup_surf.get_rect(topright=(VIRTUAL_WIDTH - 8, minimap_top - 1)))
+            minimap_top += 11
+            if p.wine_trick_card:
+                trick_map = {
+                    "heaven_hell": "地獄酒必中",
+                    "devil_blessing": "惡魔祝酒",
+                    "breakthrough": "貫穿戲法",
+                    "reset_shot": "免費續杯",
+                }
+                t_surf = self.font_sm.render(f"戲法：{trick_map.get(p.wine_trick_card, p.wine_trick_card)}", True, COLORS["wine_gold"])
+                self.canvas.blit(t_surf, t_surf.get_rect(topright=(VIRTUAL_WIDTH - 8, minimap_top - 1)))
+                minimap_top += 11
+        elif p.weapon_id == "analects_of_confucius":
+            next_g = CONFUCIUS_GLYPHS[p.confucius_glyph_idx % len(CONFUCIUS_GLYPHS)]
+            g_char = CONFUCIUS_GLYPH_CHARS[next_g]
+            g_col = CONFUCIUS_GLYPH_COLORS[next_g]
+            slip_tag = f" 竹簡{p.bamboo_slips_timer:.1f}s" if p.bamboo_slips_timer > 0.0 else ""
+            g_surf = self.font_sm.render(f"下字：{g_char} 溫故{p.wengu_stacks}/{CONFUCIUS_WENGU_MAX_STACKS}{slip_tag}", True, g_col)
+            self.canvas.blit(g_surf, g_surf.get_rect(topright=(VIRTUAL_WIDTH - 8, minimap_top - 1)))
+            minimap_top += 11
 
         # 右上角迷你小地圖
         draw_minimap(self.canvas, self.floor, VIRTUAL_WIDTH - 8, minimap_top)
 
-        # 底部 Boss 大血條
+        # 底部 Boss 大血條（含 P2 薄白盾疊加條）
         if room.boss is not None and room.boss.alive:
             bw, bh = 280, 10
             bx = (VIRTUAL_WIDTH - bw) // 2
             by = VIRTUAL_HEIGHT - 20
             b_color = COLORS["boss_hp_p2"] if room.boss.phase == 2 else COLORS["boss_hp_fill"]
             self._draw_bar(bx, by, bw, bh, room.boss.hp / max(1, room.boss.max_hp), b_color, COLORS["hp_bg"])
-            b_title = f"ABYSS WARDEN  P{room.boss.phase}  {room.boss.hp}/{room.boss.max_hp}"
+
+            if getattr(room.boss, "shield", 0) > 0:
+                sh_ratio = room.boss.shield / max(1, room.boss.max_shield)
+                sh_w = int(round(bw * max(0.0, min(1.0, sh_ratio))))
+                if sh_w > 0:
+                    pygame.draw.rect(self.canvas, COLORS["boss_shield"], (bx, by, sh_w, 3))
+
+            b_drunk = int(getattr(room.boss, "drunk", 0))
+            b_stun = float(getattr(room.boss, "stun_timer", 0.0))
+            b_zhi = float(getattr(room.boss, "zhi_mark_timer", 0.0))
+            if b_drunk > 0:
+                self._draw_bar(bx, by + bh + 1, bw, 3, b_drunk / max(1, WINE_BOSS_DRUNK_THRESHOLD), COLORS["drunk_bar"], COLORS["hp_bg"])
+            b_name = getattr(room.boss, "name", "深淵守衛")
+            sh_tag = f"  [盾 {room.boss.shield}]" if getattr(room.boss, "shield", 0) > 0 else ""
+            hud_tag = str(getattr(room.boss, "hud_tag", "") or "")
+            state_tag = f"  [{hud_tag}]" if hud_tag else ""
+            drunk_tag = f"  [醉 {b_drunk}/{WINE_BOSS_DRUNK_THRESHOLD}]" if b_drunk > 0 else ""
+            stun_tag = "  [眩暈]" if b_stun > 0.0 else ""
+            zhi_tag = "  [智·易傷]" if b_zhi > 0.0 else ""
+            b_title = f"{b_name}  P{room.boss.phase}  {room.boss.hp}/{room.boss.max_hp}{sh_tag}{state_tag}{drunk_tag}{stun_tag}{zhi_tag}"
             lbl = self.font_sm.render(b_title, True, COLORS["text"])
             self.canvas.blit(lbl, lbl.get_rect(center=(VIRTUAL_WIDTH // 2, by - 7)))
 
@@ -819,34 +2074,203 @@ class Game:
     def _draw_title(self) -> None:
         self._draw_overlay_bg()
         title = self.font_lg.render("SOUL DUNGEON", True, COLORS["text_gold"])
-        self.canvas.blit(title, title.get_rect(center=(VIRTUAL_WIDTH // 2, 68)))
+        self.canvas.blit(title, title.get_rect(center=(VIRTUAL_WIDTH // 2, 56)))
         sub = self.font_sm.render("Pixel Roguelite Shooter", True, COLORS["player_visor"])
-        self.canvas.blit(sub, sub.get_rect(center=(VIRTUAL_WIDTH // 2, 90)))
+        self.canvas.blit(sub, sub.get_rect(center=(VIRTUAL_WIDTH // 2, 78)))
+
+        best_str = (
+            f"第 {self.save.best_floor} 層" if self.save.best_floor > 0 else "尚無紀錄"
+        )
+        summary = f"最高層數：{best_str}    ｜    金幣：{self.save.coins}"
+        sum_lbl = self.font_sm.render(summary, True, COLORS["text_gold"])
+        self.canvas.blit(sum_lbl, sum_lbl.get_rect(center=(VIRTUAL_WIDTH // 2, 99)))
 
         mx, my = int(round(self.mouse_vx)), int(round(self.mouse_vy))
-        hovered = self.title_btn_start.collidepoint(mx, my)
-        pygame.draw.rect(self.canvas, COLORS["panel_bg"], self.title_btn_start)
-        pygame.draw.rect(
-            self.canvas,
-            COLORS["panel_selected"] if hovered else COLORS["text_gold"],
-            self.title_btn_start,
-            2 if hovered else 1,
+        buttons = (
+            (0, self.title_btn_start, "開始遊戲", COLORS["text_gold"]),
+            (1, self.title_btn_records, "個人記錄", COLORS["player_visor"]),
         )
-        btn_txt = self.font_md.render("START GAME", True, COLORS["text"])
-        self.canvas.blit(btn_txt, btn_txt.get_rect(center=self.title_btn_start.center))
+        for idx, rect, label, accent in buttons:
+            hovered = rect.collidepoint(mx, my)
+            selected = self.title_menu_index == idx or hovered
+            pygame.draw.rect(self.canvas, COLORS["panel_bg"], rect)
+            pygame.draw.rect(
+                self.canvas,
+                COLORS["panel_selected"] if selected else accent,
+                rect,
+                2 if selected else 1,
+            )
+            btn_txt = self.font_md.render(label, True, COLORS["text"])
+            self.canvas.blit(btn_txt, btn_txt.get_rect(center=rect.center))
 
         controls = [
-            "WASD: Move    Mouse: Aim / Shoot    Space: Dash",
-            "1-4 / Wheel: Weapon    R: Reload    E: Interact",
-            "M: Mute SFX    ESC: Pause",
+            "WASD: 移動   滑鼠: 瞄準/射擊   Space: 衝刺   Q: 技能",
+            "1-4/滾輪: 切槍   R: 換彈   E: 互動   M: 靜音",
+            "F11: 全螢幕   方向鍵 + Enter: 選單   ESC: 暫停/離開",
         ]
         for idx, line in enumerate(controls):
             c_surf = self.font_sm.render(line, True, COLORS["text_dim"])
-            self.canvas.blit(c_surf, c_surf.get_rect(center=(VIRTUAL_WIDTH // 2, 184 + idx * 14)))
+            self.canvas.blit(c_surf, c_surf.get_rect(center=(VIRTUAL_WIDTH // 2, 198 + idx * 14)))
 
         mute_lbl = "[M] SFX: OFF" if self.audio.muted else "[M] SFX: ON"
         mute_col = COLORS["hp_fill"] if self.audio.muted else COLORS["text_dim"]
         self.canvas.blit(self.font_sm.render(mute_lbl, True, mute_col), (8, VIRTUAL_HEIGHT - 14))
+
+    def _draw_char_select(self) -> None:
+        self._draw_overlay_bg()
+        title = self.font_lg.render("選擇角色", True, COLORS["text_gold"])
+        self.canvas.blit(title, title.get_rect(center=(VIRTUAL_WIDTH // 2, 18)))
+        coin_lbl = self.font_md.render(f"局外金幣：{self.save.coins}", True, COLORS["text_gold"])
+        self.canvas.blit(coin_lbl, coin_lbl.get_rect(center=(VIRTUAL_WIDTH // 2, 40)))
+
+        mx, my = int(round(self.mouse_vx)), int(round(self.mouse_vy))
+        for idx, (cid, rect) in enumerate(zip(CHARACTER_ORDER, self.char_card_rects)):
+            cfg = CHARACTERS[cid]
+            unlocked = self.save.is_char_unlocked(cid)
+            hovered = rect.collidepoint(mx, my)
+            selected = self.char_select_index == idx or hovered
+            accent = cfg["accent_color"]
+
+            pygame.draw.rect(self.canvas, COLORS["panel_bg"], rect)
+            border_col = COLORS["panel_selected"] if selected else (accent if unlocked else COLORS["panel_border"])
+            pygame.draw.rect(self.canvas, border_col, rect, 2 if selected else 1)
+
+            preview = self._char_previews[cid]
+            self.canvas.blit(preview, preview.get_rect(center=(rect.centerx, rect.y + 28)))
+
+            name_lbl = self.font_md.render(cfg["name"], True, COLORS["text"])
+            self.canvas.blit(name_lbl, name_lbl.get_rect(center=(rect.centerx, rect.y + 56)))
+
+            stat_lbl = self.font_sm.render(
+                f"HP {cfg['max_hp']}  /  護盾 {cfg['max_shield']}",
+                True,
+                COLORS["text_dim"],
+            )
+            self.canvas.blit(stat_lbl, stat_lbl.get_rect(center=(rect.centerx, rect.y + 73)))
+
+            skill_head = self.font_sm.render(
+                f"[Q] {cfg['skill_name']} ({int(cfg['skill_cooldown'])}s)",
+                True,
+                accent,
+            )
+            self.canvas.blit(skill_head, skill_head.get_rect(center=(rect.centerx, rect.y + 92)))
+
+            desc_y = rect.y + 107
+            for line in _wrap_text(self.font_sm, str(cfg["skill_desc"]), rect.w - 14)[:2]:
+                dl = self.font_sm.render(line, True, COLORS["text"])
+                self.canvas.blit(dl, dl.get_rect(center=(rect.centerx, desc_y)))
+                desc_y += 13
+
+            if unlocked:
+                status_str = "已解鎖 [Enter 開始]"
+                status_col = COLORS["vampire_heal"]
+            else:
+                cost = int(cfg["unlock_cost"])
+                status_str = f"解鎖：{cost} 金幣"
+                status_col = COLORS["text_gold"] if self.save.coins >= cost else COLORS["hp_fill"]
+            st_lbl = self.font_sm.render(status_str, True, status_col)
+            self.canvas.blit(st_lbl, st_lbl.get_rect(center=(rect.centerx, rect.bottom - 14)))
+
+        if self.char_select_msg:
+            msg_lbl = self.font_sm.render(self.char_select_msg, True, self.char_select_msg_color)
+            self.canvas.blit(msg_lbl, msg_lbl.get_rect(center=(VIRTUAL_WIDTH // 2, 226)))
+
+        hovered_back = self.char_btn_back.collidepoint(mx, my)
+        pygame.draw.rect(self.canvas, COLORS["panel_bg"], self.char_btn_back)
+        pygame.draw.rect(
+            self.canvas,
+            COLORS["panel_selected"] if hovered_back else COLORS["panel_border"],
+            self.char_btn_back,
+            2 if hovered_back else 1,
+        )
+        back_txt = self.font_sm.render("[ESC] 返回標題", True, COLORS["text"])
+        self.canvas.blit(back_txt, back_txt.get_rect(center=self.char_btn_back.center))
+
+    def _draw_records(self) -> None:
+        self._draw_overlay_bg()
+        title = self.font_lg.render("個人記錄", True, COLORS["text_gold"])
+        self.canvas.blit(title, title.get_rect(center=(VIRTUAL_WIDTH // 2, 22)))
+
+        left_rect = pygame.Rect(16, 44, 206, 178)
+        pygame.draw.rect(self.canvas, COLORS["panel_bg"], left_rect)
+        pygame.draw.rect(self.canvas, COLORS["panel_border"], left_rect, 1)
+        l_head = self.font_md.render("生涯統計", True, COLORS["player_visor"])
+        self.canvas.blit(l_head, l_head.get_rect(center=(left_rect.centerx, left_rect.y + 13)))
+        pygame.draw.line(
+            self.canvas,
+            COLORS["panel_border"],
+            (left_rect.x + 8, left_rect.y + 24),
+            (left_rect.right - 8, left_rect.y + 24),
+            1,
+        )
+        for idx, (label, val) in enumerate(self.save.get_records_lines()):
+            ry = left_rect.y + 36 + idx * 18
+            lbl_s = self.font_sm.render(label, True, COLORS["text_dim"])
+            val_col = COLORS["text_gold"] if idx < 2 else COLORS["text"]
+            val_s = self.font_sm.render(val, True, val_col)
+            self.canvas.blit(lbl_s, lbl_s.get_rect(midleft=(left_rect.x + 10, ry)))
+            self.canvas.blit(val_s, val_s.get_rect(midright=(left_rect.right - 10, ry)))
+
+        right_rect = pygame.Rect(232, 44, 232, 178)
+        pygame.draw.rect(self.canvas, COLORS["panel_bg"], right_rect)
+        pygame.draw.rect(self.canvas, COLORS["panel_border"], right_rect, 1)
+        r_head = self.font_md.render("最近 5 局戰績", True, COLORS["text_gold"])
+        self.canvas.blit(r_head, r_head.get_rect(center=(right_rect.centerx, right_rect.y + 13)))
+        pygame.draw.line(
+            self.canvas,
+            COLORS["panel_border"],
+            (right_rect.x + 8, right_rect.y + 24),
+            (right_rect.right - 8, right_rect.y + 24),
+            1,
+        )
+
+        recent = self.save.recent_runs
+        if not recent:
+            empty_s = self.font_sm.render("尚無遊玩紀錄", True, COLORS["text_dim"])
+            self.canvas.blit(empty_s, empty_s.get_rect(center=right_rect.center))
+        else:
+            for idx, entry in enumerate(recent):
+                ry = right_rect.y + 36 + idx * 28
+                res = str(entry.get("result", "DEFEAT")).upper()
+                if res == "CLEAR":
+                    res_col = COLORS["vampire_heal"]
+                elif res == "ENDLESS":
+                    res_col = COLORS["panel_selected"]
+                else:
+                    res_col = COLORS["hp_fill"]
+
+                date_s = self.font_sm.render(str(entry.get("date", "")), True, COLORS["text_dim"])
+                res_s = self.font_sm.render(res, True, res_col)
+                self.canvas.blit(date_s, date_s.get_rect(midleft=(right_rect.x + 8, ry)))
+                self.canvas.blit(res_s, res_s.get_rect(midright=(right_rect.right - 8, ry)))
+
+                detail = (
+                    f"第 {entry.get('floor', 1)} 層  "
+                    f"耗時 {format_duration(entry.get('duration_sec', 0.0))}  "
+                    f"擊殺 {entry.get('kills', 0)}"
+                )
+                det_s = self.font_sm.render(detail, True, COLORS["text"])
+                self.canvas.blit(det_s, det_s.get_rect(midleft=(right_rect.x + 8, ry + 12)))
+                if idx < len(recent) - 1:
+                    pygame.draw.line(
+                        self.canvas,
+                        COLORS["wall_face_dark"],
+                        (right_rect.x + 8, ry + 20),
+                        (right_rect.right - 8, ry + 20),
+                        1,
+                    )
+
+        mx, my = int(round(self.mouse_vx)), int(round(self.mouse_vy))
+        hovered = self.records_btn_back.collidepoint(mx, my)
+        pygame.draw.rect(self.canvas, COLORS["panel_bg"], self.records_btn_back)
+        pygame.draw.rect(
+            self.canvas,
+            COLORS["panel_selected"] if hovered else COLORS["panel_border"],
+            self.records_btn_back,
+            2 if hovered else 1,
+        )
+        back_lbl = self.font_sm.render("[ESC] 返回標題", True, COLORS["text"])
+        self.canvas.blit(back_lbl, back_lbl.get_rect(center=self.records_btn_back.center))
 
     def _draw_paused(self) -> None:
         self._draw_overlay_bg()
@@ -869,32 +2293,101 @@ class Game:
             txt = self.font_sm.render(labels[action], True, COLORS["text"])
             self.canvas.blit(txt, txt.get_rect(center=rect.center))
 
-    def _draw_overlay_bg(self) -> None:
+    def _draw_overlay_bg(self, alpha: int = 225) -> None:
         overlay = pygame.Surface(VIRTUAL_SIZE, pygame.SRCALPHA)
-        overlay.fill((8, 10, 18, 190))
+        overlay.fill((8, 10, 18, max(0, min(255, int(alpha)))))
         self.canvas.blit(overlay, (0, 0))
 
     def _draw_perk_select(self) -> None:
         self._draw_overlay_bg()
-        title = self.font_lg.render("CHOOSE A PERK", True, COLORS["text_gold"])
-        self.canvas.blit(title, title.get_rect(center=(VIRTUAL_WIDTH // 2, 46)))
-        sub = self.font_sm.render("Press 1 / 2 / 3 or Click a Card", True, COLORS["text_dim"])
-        self.canvas.blit(sub, sub.get_rect(center=(VIRTUAL_WIDTH // 2, 68)))
+        is_capped = self.player.total_perks >= PERK_TOTAL_CAP
+        title_str = "補給選擇" if is_capped else "選擇天賦"
+        title = self.font_lg.render(title_str, True, COLORS["text_gold"])
+        self.canvas.blit(title, title.get_rect(center=(VIRTUAL_WIDTH // 2, 18)))
+
+        if is_capped:
+            cap_msg = (
+                f"天賦已達上限 ({PERK_TOTAL_CAP}/{PERK_TOTAL_CAP})，"
+                "無法再獲得新能力，後續僅提供生命與護盾補給"
+            )
+            cap_lbl = self.font_sm.render(cap_msg, True, COLORS["text_gold"])
+            self.canvas.blit(cap_lbl, cap_lbl.get_rect(center=(VIRTUAL_WIDTH // 2, 40)))
+        else:
+            prog_msg = f"天賦進度：{self.player.total_perks} / {PERK_TOTAL_CAP}"
+            prog_lbl = self.font_md.render(prog_msg, True, COLORS["player_visor"])
+            self.canvas.blit(prog_lbl, prog_lbl.get_rect(center=(VIRTUAL_WIDTH // 2, 40)))
+
+        sub = self.font_sm.render("按 1 / 2 / 3 或點擊卡片選擇", True, COLORS["text_dim"])
+        self.canvas.blit(sub, sub.get_rect(center=(VIRTUAL_WIDTH // 2, 58)))
 
         mx, my = int(round(self.mouse_vx)), int(round(self.mouse_vy))
         for i, (perk, rect) in enumerate(zip(self.perk_choices, self.perk_rects)):
             hovered = rect.collidepoint(mx, my)
-            pygame.draw.rect(self.canvas, COLORS["panel_bg"], rect)
-            border_col = COLORS["panel_selected"] if hovered else perk["color"]
-            pygame.draw.rect(self.canvas, border_col, rect, 2 if hovered else 1)
+            is_cost = bool(perk.get("is_cost", False))
+            is_supply = bool(perk.get("is_supply", False))
+            stars = int(perk.get("stars", 1))
 
-            name_en, desc_en = PERK_DISPLAY.get(perk["id"], (perk["id"].upper(), "Bonus"))
-            key_lbl = self.font_md.render(f"[{i + 1}]", True, perk["color"])
-            self.canvas.blit(key_lbl, key_lbl.get_rect(center=(rect.centerx, rect.y + 18)))
-            nm = self.font_sm.render(name_en, True, COLORS["text"])
+            pygame.draw.rect(self.canvas, COLORS["panel_bg"], rect)
+            if is_cost:
+                border_col = COLORS["panel_selected"] if hovered else COLORS["perk_cost_border"]
+                border_w = 2
+            else:
+                border_col = COLORS["panel_selected"] if hovered else perk["color"]
+                border_w = 2 if hovered else 1
+            pygame.draw.rect(self.canvas, border_col, rect, border_w)
+
+            if is_cost:
+                key_lbl = self.font_sm.render(f"[{i + 1}]", True, COLORS["perk_cost_text"])
+                self.canvas.blit(key_lbl, key_lbl.get_rect(midleft=(rect.x + 8, rect.y + 12)))
+                tag_lbl = self.font_sm.render("[代價]", True, COLORS["perk_cost_text"])
+                self.canvas.blit(tag_lbl, tag_lbl.get_rect(midright=(rect.right - 8, rect.y + 12)))
+            else:
+                key_lbl = self.font_sm.render(f"[{i + 1}]", True, perk["color"])
+                self.canvas.blit(key_lbl, key_lbl.get_rect(center=(rect.centerx, rect.y + 12)))
+
+            star_col = COLORS["perk_5star"] if stars >= 5 else COLORS["text_gold"]
+            star_lbl = self.font_sm.render(format_stars(stars), True, star_col)
+            self.canvas.blit(star_lbl, star_lbl.get_rect(center=(rect.centerx, rect.y + 27)))
+
+            nm = self.font_md.render(perk["name"], True, COLORS["text"])
             self.canvas.blit(nm, nm.get_rect(center=(rect.centerx, rect.y + 44)))
-            ds = self.font_sm.render(desc_en, True, COLORS["text_dim"])
-            self.canvas.blit(ds, ds.get_rect(center=(rect.centerx, rect.y + 68)))
+
+            if is_supply:
+                lv_str = "補給卡 (不計上限)"
+                lv_col = COLORS["vampire_heal"]
+            else:
+                cur_lv = self.player.perk_counts.get(perk["id"], 0)
+                max_lv = int(perk.get("max_level", PERK_MAX_LEVEL))
+                nxt_str = "MAX" if cur_lv + 1 >= max_lv else f"Lv.{cur_lv + 1}"
+                lv_str = f"Lv.{cur_lv} → {nxt_str} (上限 Lv.{max_lv})"
+                lv_col = COLORS["text_gold"] if cur_lv + 1 >= max_lv else COLORS["player_visor"]
+            lv_lbl = self.font_sm.render(lv_str, True, lv_col)
+            self.canvas.blit(lv_lbl, lv_lbl.get_rect(center=(rect.centerx, rect.y + 63)))
+
+            pygame.draw.line(
+                self.canvas,
+                COLORS["panel_border"],
+                (rect.x + 8, rect.y + 75),
+                (rect.right - 8, rect.y + 75),
+                1,
+            )
+
+            text_y = rect.y + 84
+            max_line_w = rect.w - 14
+            if is_cost:
+                for line in _wrap_text(self.font_sm, str(perk.get("pros", "")), max_line_w):
+                    lbl = self.font_sm.render(line, True, COLORS["vampire_heal"])
+                    self.canvas.blit(lbl, lbl.get_rect(center=(rect.centerx, text_y)))
+                    text_y += 14
+                for line in _wrap_text(self.font_sm, str(perk.get("cons", "")), max_line_w):
+                    lbl = self.font_sm.render(line, True, COLORS["perk_cost_text"])
+                    self.canvas.blit(lbl, lbl.get_rect(center=(rect.centerx, text_y)))
+                    text_y += 14
+            else:
+                for line in _wrap_text(self.font_sm, str(perk.get("desc", "")), max_line_w)[:3]:
+                    lbl = self.font_sm.render(line, True, COLORS["text_dim"])
+                    self.canvas.blit(lbl, lbl.get_rect(center=(rect.centerx, text_y)))
+                    text_y += 14
 
     def _draw_victory_choice(self) -> None:
         self._draw_overlay_bg()
@@ -917,29 +2410,42 @@ class Game:
             self.canvas.blit(t2, t2.get_rect(center=(rect.centerx, rect.y + 30)))
 
     def _draw_summary(self, victory: bool) -> None:
-        self._draw_overlay_bg()
+        self._draw_overlay_bg(225)
         heading = "VICTORY!" if victory else "GAME OVER"
         h_col = COLORS["text_gold"] if victory else COLORS["hp_fill"]
-        title = self.font_lg.render(heading, True, h_col)
-        self.canvas.blit(title, title.get_rect(center=(VIRTUAL_WIDTH // 2, 86)))
 
-        mins = int(self.elapsed_time) // 60
-        secs = int(self.elapsed_time) % 60
+        panel = pygame.Rect((VIRTUAL_WIDTH - 290) // 2, 48, 290, 180)
+        pygame.draw.rect(self.canvas, COLORS["minimap_bg"], panel, border_radius=4)
+        pygame.draw.rect(self.canvas, COLORS["panel_border"], panel, 1, border_radius=4)
+        pygame.draw.rect(
+            self.canvas,
+            h_col,
+            (panel.x + 12, panel.y + 1, panel.w - 24, 2),
+        )
+
+        title = self.font_lg.render(heading, True, h_col)
+        self.canvas.blit(title, title.get_rect(center=(VIRTUAL_WIDTH // 2, 70)))
+
+        if self.run_new_record["new_best_floor"] or self.run_new_record["new_fastest_clear"]:
+            nr_lbl = self.font_md.render("★ NEW RECORD! ★", True, COLORS["perk_5star"])
+            self.canvas.blit(nr_lbl, nr_lbl.get_rect(center=(VIRTUAL_WIDTH // 2, 94)))
+
         stats = [
-            f"Floor Reached: {self.floor.floor_num}",
-            f"Kills: {self.kills}  (Bosses: {self.bosses_defeated})",
-            f"Time: {mins:02d}:{secs:02d}",
-            f"Perks Taken: {sum(self.player.perk_counts.values())}",
+            f"到達層數：第 {self.floor.floor_num} 層",
+            f"本局耗時：{format_duration(self.run_elapsed_sec)}",
+            f"小怪擊殺：{self.run_kills}   Boss 擊殺：{self.run_boss_kills}",
+            f"結餘金幣：{self.run_coins}   天賦：{self.player.total_perks}/{PERK_TOTAL_CAP}",
         ]
         for idx, line in enumerate(stats):
             surf = self.font_md.render(line, True, COLORS["text"])
-            self.canvas.blit(surf, surf.get_rect(center=(VIRTUAL_WIDTH // 2, 122 + idx * 18)))
+            self.canvas.blit(surf, surf.get_rect(center=(VIRTUAL_WIDTH // 2, 118 + idx * 19)))
 
-        retry = self.font_sm.render("R / Enter / Space: Restart  |  T: Title  |  ESC: Quit", True, COLORS["text_gold"])
-        self.canvas.blit(retry, retry.get_rect(center=(VIRTUAL_WIDTH // 2, 212)))
+        retry = self.font_sm.render("R / Enter / Space: 再來一局  |  T: 標題  |  ESC: 離開", True, COLORS["text_gold"])
+        self.canvas.blit(retry, retry.get_rect(center=(VIRTUAL_WIDTH // 2, 211)))
 
     def _render(self) -> None:
-        self.canvas.fill(COLORS["bg"])
+        biome = get_biome_for_floor(self.floor.floor_num)
+        self.canvas.fill(biome["bg_color"])
         room = self.floor.current_room
 
         shake_x = random.uniform(-self.shake_mag, self.shake_mag) if self.shake_mag > 0.0 else 0.0
@@ -951,19 +2457,25 @@ class Game:
 
         self._draw_room(ox, oy)
 
-        if self.state != "TITLE":
+        if self.state not in ("TITLE", "CHAR_SELECT", "RECORDS"):
+            self._draw_wine_puddles(rcam_x, rcam_y)
+            for cr in room.crates:
+                cr.draw(self.canvas, self.sprites, rcam_x, rcam_y)
             if room.chest is not None:
                 room.chest.draw(self.canvas, self.sprites, rcam_x, rcam_y)
+            for item in room.shop_items:
+                item.draw(self.canvas, self.sprites, self.font_sm, rcam_x, rcam_y)
             if room.portal is not None:
                 room.portal.draw(self.canvas, self.sprites, rcam_x, rcam_y)
+            if room.weapon_drop is not None:
+                room.weapon_drop.draw(self.canvas, self.sprites, rcam_x, rcam_y)
             for pk in room.pickups:
                 pk.draw(self.canvas, self.sprites, rcam_x, rcam_y)
-
+            enemy_sprites = self.biome_tiles.get_sprite_view(biome["id"])
             for e in room.enemies:
-                e.draw(self.canvas, self.sprites, rcam_x, rcam_y)
+                e.draw(self.canvas, enemy_sprites, rcam_x, rcam_y)
             if room.boss is not None and room.boss.alive:
                 room.boss.draw(self.canvas, self.sprites, rcam_x, rcam_y)
-
             for s in self.slashes:
                 s.draw(self.canvas, rcam_x, rcam_y)
 
@@ -979,11 +2491,16 @@ class Game:
             for ft in self.floating_texts:
                 ft.draw(self.canvas, self.font_sm, rcam_x, rcam_y)
 
-            self._draw_interact_prompt(rcam_x, rcam_y)
-            self._draw_hud()
+            if self.state not in ("VICTORY_SUMMARY", "GAME_OVER"):
+                self._draw_interact_prompt(rcam_x, rcam_y)
+                self._draw_hud()
 
         if self.state == "TITLE":
             self._draw_title()
+        elif self.state == "CHAR_SELECT":
+            self._draw_char_select()
+        elif self.state == "RECORDS":
+            self._draw_records()
         elif self.state == "PAUSED":
             self._draw_paused()
         elif self.state == "PERK_SELECT":
@@ -995,9 +2512,13 @@ class Game:
         elif self.state == "GAME_OVER":
             self._draw_summary(victory=False)
 
-        self._draw_crosshair()
+        if self.state not in ("VICTORY_SUMMARY", "GAME_OVER"):
+            self._draw_crosshair()
 
-        pygame.transform.scale(self.canvas, WINDOW_SIZE, self.screen)
+        present_rect = self._get_present_rect()
+        self.screen.fill((0, 0, 0))
+        scaled = pygame.transform.scale(self.canvas, (present_rect.w, present_rect.h))
+        self.screen.blit(scaled, present_rect.topleft)
         pygame.display.flip()
 
     def run(self) -> None:

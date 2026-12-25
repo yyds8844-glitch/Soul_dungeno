@@ -23,6 +23,9 @@ SOUND_NAMES: tuple[str, ...] = (
     "door_unlock",
     "boss_roar",
     "level_clear",
+    "wine_clink",
+    "wine_splash",
+    "guqin_pluck",
 )
 
 
@@ -357,6 +360,25 @@ class SoundManager:
             parts.append(self._tone(freq, freq, dur, wave=wave, volume=vol, duty=0.35, decay_curve=1.45))
         return _concat(*parts, gap_samples=int(self.sample_rate * 0.018))
 
+    def _make_wine_clink(self) -> list[float]:
+        # 高頻水晶酒杯清響 + 微短潑濺尾音
+        ping1 = self._tone(1980.0, 1920.0, 0.14, wave="sine", volume=0.52, attack=0.002, decay_curve=2.8, quant_bits=7)
+        ping2 = self._tone(2970.0, 2890.0, 0.10, wave="triangle", volume=0.34, attack=0.002, decay_curve=3.2, quant_bits=6)
+        sip = self._noise(0.055, volume=0.22, alpha_start=0.65, alpha_end=0.22, attack=0.005, decay_curve=2.4)
+        return _mix(ping1, ping2, sip)
+
+    def _make_wine_splash(self) -> list[float]:
+        bubble = self._tone(360.0, 740.0, 0.13, wave="sine", volume=0.45, attack=0.004, decay_curve=2.0, vibrato_hz=22.0, vibrato_depth=45.0)
+        splash = self._noise(0.18, volume=0.52, alpha_start=0.82, alpha_end=0.18, attack=0.004, decay_curve=1.7)
+        return _mix(bubble, splash)
+
+    def _make_guqin_pluck(self) -> list[float]:
+        # 五聲音階古琴泛音撥弦（D4 + A4 泛音）
+        body = self._tone(293.66, 290.0, 0.30, wave="triangle", volume=0.52, attack=0.006, decay_curve=2.1, vibrato_hz=5.5, vibrato_depth=4.0, quant_bits=7)
+        harmonic = self._tone(587.33, 585.0, 0.24, wave="sine", volume=0.30, attack=0.004, decay_curve=2.5, quant_bits=7)
+        pluck = self._noise(0.025, volume=0.22, alpha_start=0.55, alpha_end=0.2, attack=0.001, decay_curve=3.2)
+        return _mix(body, harmonic, pluck)
+
     def _build_all_sounds(self) -> None:
         """預先合成並快取所有音效物件。"""
         builders: dict[str, Callable[[], list[float]]] = {
@@ -374,6 +396,9 @@ class SoundManager:
             "door_unlock": self._make_door_unlock,
             "boss_roar": self._make_boss_roar,
             "level_clear": self._make_level_clear,
+            "wine_clink": self._make_wine_clink,
+            "wine_splash": self._make_wine_splash,
+            "guqin_pluck": self._make_guqin_pluck,
         }
 
         for name, builder in builders.items():
