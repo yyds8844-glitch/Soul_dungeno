@@ -137,6 +137,19 @@ class SaveManager:
         }
 
     def load(self) -> dict[str, Any]:
+        if sys.platform == "emscripten":
+            try:
+                import platform
+
+                raw_str = platform.window.localStorage.getItem("soul_dungeon_save_v1")
+                if raw_str:
+                    self.data = self._sanitize(json.loads(raw_str))
+                    return self.data
+            except Exception:
+                pass
+            self.data = self._sanitize({})
+            return self.data
+
         if not self.path.exists():
             self.data = self._sanitize({})
             return self.data
@@ -151,6 +164,16 @@ class SaveManager:
 
     def save(self) -> bool:
         """原子寫入，避免寫一半當機導致存檔損毀。"""
+        if sys.platform == "emscripten":
+            try:
+                import platform
+
+                payload = json.dumps(self.data, ensure_ascii=False)
+                platform.window.localStorage.setItem("soul_dungeon_save_v1", payload)
+                return True
+            except Exception:
+                return False
+
         tmp_path: str | None = None
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)

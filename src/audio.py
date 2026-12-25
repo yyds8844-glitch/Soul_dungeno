@@ -170,16 +170,29 @@ class SoundManager:
             self._build_all_sounds()
 
     def _init_mixer(self) -> None:
-        """初始化 pygame.mixer；若系統無可用音效卡則靜默降級。"""
+        """初始化 pygame.mixer；若系統無可用音效卡或網頁音訊未解鎖則靜默降級。"""
         try:
+            import sys
+
             init_info = pygame.mixer.get_init()
             if init_info is None:
-                pygame.mixer.init(
-                    frequency=self.sample_rate,
-                    size=-16,
-                    channels=1,
-                    buffer=512,
-                )
+                if sys.platform == "emscripten":
+                    try:
+                        pygame.mixer.init(
+                            frequency=self.sample_rate,
+                            size=-16,
+                            channels=1,
+                            buffer=1024,
+                        )
+                    except Exception:
+                        pygame.mixer.init()
+                else:
+                    pygame.mixer.init(
+                        frequency=self.sample_rate,
+                        size=-16,
+                        channels=1,
+                        buffer=512,
+                    )
                 init_info = pygame.mixer.get_init()
 
             if init_info is not None:

@@ -2645,12 +2645,16 @@ def create_boss_for_floor(
 
 
 if __name__ == "__main__":
+    import sys
     from src.sprites import SpriteBank
 
     pygame.init()
-    try:
-        pygame.display.set_mode((1, 1), pygame.HIDDEN)
-    except Exception:
+    if sys.platform != "emscripten":
+        try:
+            pygame.display.set_mode((1, 1), pygame.HIDDEN)
+        except Exception:
+            pygame.display.set_mode((1, 1))
+    else:
         pygame.display.set_mode((1, 1))
 
     sprites = SpriteBank()

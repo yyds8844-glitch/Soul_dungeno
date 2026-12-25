@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import math
 from pathlib import Path
 import random
@@ -9,6 +10,8 @@ import sys
 from typing import Any
 
 import pygame
+
+IS_WEB = sys.platform == "emscripten"
 
 from src.audio import SoundManager
 from src.bosses import BiomeTileCache, get_biome_for_floor
@@ -293,6 +296,29 @@ class Game:
         self.cam_y = 0.0
         self.mouse_vx = VIRTUAL_WIDTH * 0.5
         self.mouse_vy = VIRTUAL_HEIGHT * 0.5
+        # 網頁觸控控制狀態（僅 emscripten 啟用）
+        self._touch_active = False
+        self._touch_move_fid: int | None = None
+        self._touch_move_origin = (150.0, 560.0)
+        self._touch_move_pos = (150.0, 560.0)
+        self._touch_move_vec = (0.0, 0.0)
+        self._touch_aim_fid: int | None = None
+        self._touch_aim_origin = (1130.0, 560.0)
+        self._touch_aim_pos = (1130.0, 560.0)
+        self._touch_aim_vec = (1.0, 0.0)
+        self._touch_aim_firing = False
+        self._touch_btn_rects: list[tuple[str, int, pygame.Rect]] = [
+            ("Q", pygame.K_q, pygame.Rect(980, 405, 62, 52)),
+            ("衝", pygame.K_SPACE, pygame.Rect(1056, 405, 62, 52)),
+            ("R", pygame.K_r, pygame.Rect(1132, 405, 62, 52)),
+            ("E", pygame.K_e, pygame.Rect(1204, 405, 62, 52)),
+            ("1", pygame.K_1, pygame.Rect(980, 344, 48, 42)),
+            ("2", pygame.K_2, pygame.Rect(1036, 344, 48, 42)),
+            ("3", pygame.K_3, pygame.Rect(1092, 344, 48, 42)),
+            ("4", pygame.K_4, pygame.Rect(1148, 344, 48, 42)),
+            ("M", pygame.K_m, pygame.Rect(18, 18, 48, 42)),
+            ("II", pygame.K_ESCAPE, pygame.Rect(74, 18, 54, 42)),
+        ]
         self._update_camera()
 
     def _place_player_in_start(self) -> None:
@@ -629,10 +655,116 @@ class Game:
         elif action == "quit":
             self.running = False
 
+    def _handle_touch_event(self, event: pygame.event.Event) -> None:
+        sw, sh = self.screen.get_size()
+        sx = float(event.x) * sw
+        sy = float(event.y) * sh
+        fid = int(event.finger_id)
+
+        if self.state != "PLAYING":
+            if event.type == pygame.FINGERDOWN:
+                # 選單畫面保留直接點擊按鈕
+                rect = self._present_rect
+                if rect.w > 0 and rect.h > 0:
+                    vx = max(0.0, min(VIRTUAL_WIDTH - 1.0, (sx - rect.x) * VIRTUAL_WIDTH / rect.w))
+                    vy = max(0.0, min(VIRTUAL_HEIGHT - 1.0, (sy - rect.y) * VIRTUAL_HEIGHT / rect.h))
+                    self.mouse_vx, self.mouse_vy = vx, vy
+                    mx, my = int(round(vx)), int(round(vy))
+                    if self.state == "TITLE":
+                        if self.title_btn_start.collidepoint(mx, my):
+                            self.title_menu_index = 0
+                            self._open_char_select()
+                        elif self.title_btn_records.collidepoint(mx, my):
+                            self.title_menu_index = 1
+                            self.state = "RECORDS"
+                    elif self.state == "CHAR_SELECT":
+                        if self.char_btn_back.collidepoint(mx, my):
+                            self.state = "TITLE"
+                        else:
+                            for i, r in enumerate(self.char_card_rects):
+                                if r.collidepoint(mx, my):
+                                    self._confirm_char_selection(i)
+                                    break
+                    elif self.state == "RECORDS":
+                        if self.records_btn_back.collidepoint(mx, my):
+                            self.state = "TITLE"
+                    elif self.state == "PAUSED":
+                        for action, r in self.pause_buttons:
+                            if r.collidepoint(mx, my):
+                                self._handle_pause_action(action)
+                                break
+                    elif self.state == "PERK_SELECT":
+                        for i, r in enumerate(self.perk_rects):
+                            if r.collidepoint(mx, my):
+                                self._select_perk(i)
+                                break
+                    elif self.state == "VICTORY_CHOICE":
+                        if self.victory_btn_finish.collidepoint(mx, my):
+                            self._finish_run(victory=True)
+                        elif self.victory_btn_endless.collidepoint(mx, my):
+                            self.endless_mode = True
+                            self._open_perk_select()
+            return
+
+        # 戰鬥中進入觸控模式（之後忽略 SDL2 合成滑鼠事件）
+        self._touch_active = True
+        scale_x = sw / WINDOW_WIDTH
+        scale_y = sh / WINDOW_HEIGHT
+        max_r = 68.0 * min(scale_x, scale_y)
+
+        if event.type == pygame.FINGERDOWN:
+            for _lbl, key_code, brect in self._touch_btn_rects:
+                scaled_r = pygame.Rect(
+                    int(brect.x * scale_x), int(brect.y * scale_y),
+                    int(brect.w * scale_x), int(brect.h * scale_y),
+                )
+                if scaled_r.collidepoint(int(sx), int(sy)):
+                    pygame.event.post(pygame.event.Event(pygame.KEYDOWN, key=key_code, mod=0))
+                    return
+            if sx < sw * 0.5 and self._touch_move_fid is None:
+                self._touch_move_fid = fid
+                self._touch_move_origin = (sx, sy)
+                self._touch_move_pos = (sx, sy)
+                self._touch_move_vec = (0.0, 0.0)
+            elif sx >= sw * 0.5 and self._touch_aim_fid is None:
+                self._touch_aim_fid = fid
+                self._touch_aim_origin = (sx, sy)
+                self._touch_aim_pos = (sx, sy)
+                self._touch_aim_firing = True
+        elif event.type == pygame.FINGERMOTION:
+            if fid == self._touch_move_fid:
+                ox, oy = self._touch_move_origin
+                dx, dy = sx - ox, sy - oy
+                dist = math.hypot(dx, dy)
+                if dist > max_r and dist > 1e-4:
+                    dx, dy = dx * max_r / dist, dy * max_r / dist
+                self._touch_move_pos = (ox + dx, oy + dy)
+                self._touch_move_vec = (dx / max_r, dy / max_r) if max_r > 1e-4 else (0.0, 0.0)
+            elif fid == self._touch_aim_fid:
+                ox, oy = self._touch_aim_origin
+                dx, dy = sx - ox, sy - oy
+                dist = math.hypot(dx, dy)
+                if dist > max_r and dist > 1e-4:
+                    dx, dy = dx * max_r / dist, dy * max_r / dist
+                self._touch_aim_pos = (ox + dx, oy + dy)
+                if dist > 6.0:
+                    self._touch_aim_vec = (dx / dist, dy / dist)
+                self._touch_aim_firing = True
+        elif event.type == pygame.FINGERUP:
+            if fid == self._touch_move_fid:
+                self._touch_move_fid = None
+                self._touch_move_vec = (0.0, 0.0)
+            elif fid == self._touch_aim_fid:
+                self._touch_aim_fid = None
+                self._touch_aim_firing = False
+
     def _handle_events(self) -> None:
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 self.running = False
+            elif IS_WEB and event.type in (pygame.FINGERDOWN, pygame.FINGERMOTION, pygame.FINGERUP):
+                self._handle_touch_event(event)
+                continue
             elif event.type == pygame.KEYDOWN:
                 if event.key == pygame.K_F11 or (
                     event.key == pygame.K_RETURN and (event.mod & pygame.KMOD_ALT)
@@ -777,6 +909,8 @@ class Game:
                                 )
                             )
             elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                if IS_WEB and self._touch_active and self.state == "PLAYING":
+                    continue
                 self._update_mouse_virtual()
                 mx, my = int(round(self.mouse_vx)), int(round(self.mouse_vy))
                 if self.state == "TITLE":
@@ -1268,6 +1402,13 @@ class Game:
         move_y = float(keys[pygame.K_s] or keys[pygame.K_DOWN]) - float(
             keys[pygame.K_w] or keys[pygame.K_UP]
         )
+        if IS_WEB and self._touch_active:
+            tx, ty = self._touch_move_vec
+            if abs(tx) > 0.08 or abs(ty) > 0.08:
+                move_x, move_y = tx, ty
+            ax, ay = self._touch_aim_vec
+            self.mouse_vx = max(0.0, min(VIRTUAL_WIDTH - 1.0, (self.player.x - self.cam_x) + ax * 72.0))
+            self.mouse_vy = max(0.0, min(VIRTUAL_HEIGHT - 1.0, (self.player.y - self.cam_y) + ay * 72.0))
 
         mouse_wx = self.mouse_vx + self.cam_x
         mouse_wy = self.mouse_vy + self.cam_y
@@ -1287,8 +1428,9 @@ class Game:
         self._check_door_transition()
         room = self.floor.current_room
 
-        # 按住左鍵射擊／揮砍
-        if pygame.mouse.get_pressed()[0]:
+        # 按住左鍵射擊／揮砍（觸控模式下改由右搖桿觸發自動連發）
+        is_firing = self._touch_aim_firing if (IS_WEB and self._touch_active) else pygame.mouse.get_pressed()[0]
+        if is_firing:
             cfg_cur = self.player.weapon_cfg
             if (
                 not cfg_cur["infinite_mag"]
@@ -2930,10 +3072,64 @@ class Game:
         if self.state not in ("VICTORY_SUMMARY", "GAME_OVER"):
             self._draw_crosshair()
 
+        if IS_WEB and self.state == "PLAYING":
+            self._draw_touch_controls()
+
         self.screen.set_clip(None)
         pygame.display.flip()
 
-    def run(self) -> None:
+    def _draw_touch_controls(self) -> None:
+        sw, sh = self.screen.get_size()
+        scale_x = sw / WINDOW_WIDTH
+        scale_y = sh / WINDOW_HEIGHT
+        overlay = pygame.Surface((sw, sh), pygame.SRCALPHA)
+        base_r = max(24, int(round(68 * min(scale_x, scale_y))))
+        knob_r = max(12, int(round(26 * min(scale_x, scale_y))))
+
+        # 左下移動搖桿
+        m_ox, m_oy = (
+            (self._touch_move_origin[0], self._touch_move_origin[1])
+            if self._touch_move_fid is not None
+            else (150.0 * scale_x, 560.0 * scale_y)
+        )
+        m_px, m_py = (
+            (self._touch_move_pos[0], self._touch_move_pos[1])
+            if self._touch_move_fid is not None
+            else (m_ox, m_oy)
+        )
+        pygame.draw.circle(overlay, (220, 232, 248, 38), (int(m_ox), int(m_oy)), base_r)
+        pygame.draw.circle(overlay, (220, 232, 248, 96), (int(m_ox), int(m_oy)), base_r, 2)
+        pygame.draw.circle(overlay, (120, 230, 255, 130), (int(m_px), int(m_py)), knob_r)
+
+        # 右下瞄準搖桿（拖曳方向 + 自動連發）
+        a_ox, a_oy = (
+            (self._touch_aim_origin[0], self._touch_aim_origin[1])
+            if self._touch_aim_fid is not None
+            else (1130.0 * scale_x, 560.0 * scale_y)
+        )
+        a_px, a_py = (
+            (self._touch_aim_pos[0], self._touch_aim_pos[1])
+            if self._touch_aim_fid is not None
+            else (a_ox, a_oy)
+        )
+        pygame.draw.circle(overlay, (255, 190, 140, 38), (int(a_ox), int(a_oy)), base_r)
+        pygame.draw.circle(overlay, (255, 190, 140, 96), (int(a_ox), int(a_oy)), base_r, 2)
+        pygame.draw.circle(overlay, (255, 120, 96, 140), (int(a_px), int(a_py)), knob_r)
+
+        # 動作與快捷鍵半透明鈕
+        for label, _key_code, brect in self._touch_btn_rects:
+            sr = pygame.Rect(
+                int(brect.x * scale_x), int(brect.y * scale_y),
+                int(brect.w * scale_x), int(brect.h * scale_y),
+            )
+            pygame.draw.rect(overlay, (28, 36, 52, 118), sr, border_radius=8)
+            pygame.draw.rect(overlay, (196, 212, 232, 145), sr, 2, border_radius=8)
+            txt = self.font_sm.render(label, True, (240, 246, 255))
+            overlay.blit(txt, txt.get_rect(center=sr.center))
+
+        self.screen.blit(overlay, (0, 0))
+
+    async def run(self) -> None:
         pygame.mouse.set_visible(False)
         try:
             while self.running:
@@ -2942,6 +3138,7 @@ class Game:
                 self._handle_events()
                 self._update(dt)
                 self._render()
+                await asyncio.sleep(0)
         finally:
             pygame.mouse.set_visible(True)
             pygame.quit()
