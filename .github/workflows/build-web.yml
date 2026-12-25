@@ -1,0 +1,100 @@
+name: Build & Deploy Web (pygbag + PWA)
+
+on:
+  push:
+    branches:
+      - main
+      - web
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install pygbag
+        run: python -m pip install --upgrade pip pygbag
+
+      - name: Build web bundle (keep default tap-to-start for iOS audio unlock)
+        run: python -m pygbag --build .
+
+      - name: Inject PWA tags, touch CSS & manifest.json
+        run: |
+          python3 - <<'EOF'
+          import json
+          from pathlib import Path
+
+          web_dir = Path("build/web")
+          index_path = web_dir / "index.html"
+          manifest = {
+              "name": "Soul Dungeon",
+              "short_name": "SoulDungeon",
+              "start_url": "./",
+              "scope": "./",
+              "display": "standalone",
+              "orientation": "landscape",
+              "background_color": "#0d1018",
+              "theme_color": "#0d1018",
+          }
+          (web_dir / "manifest.json").write_text(
+              json.dumps(manifest, ensure_ascii=False, indent=2),
+              encoding="utf-8",
+          )
+
+          html = index_path.read_text(encoding="utf-8")
+          pwa_head = (
+              '<meta name="viewport" content="width=device-width, initial-scale=1.0, '
+              'maximum-scale=1.0, user-scalable=no, viewport-fit=cover">\n'
+              '<meta name="apple-mobile-web-app-capable" content="yes">\n'
+              '<meta name="mobile-web-app-capable" content="yes">\n'
+              '<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">\n'
+              '<link rel="manifest" href="./manifest.json">\n'
+              '<style>'
+              'html, body, canvas {'
+              ' touch-action: none;'
+              ' -webkit-user-select: none;'
+              ' user-select: none;'
+              ' -webkit-touch-callout: none;'
+              ' overscroll-behavior: none;'
+              ' background: #0d1018;'
+              '}'
+              '</style>\n'
+          )
+          if "</head>" in html:
+              html = html.replace("</head>", pwa_head + "</head>", 1)
+          else:
+              html = pwa_head + html
+          index_path.write_text(html, encoding="utf-8")
+          print("Patched build/web/index.html and wrote build/web/manifest.json")
+          EOF
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: build/web
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
