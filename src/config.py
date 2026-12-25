@@ -43,7 +43,8 @@ PORTAL_RADIUS = 16.0
 COMBAT_ROOM_WAVES = 2
 CRATE_HP = 1
 CRATE_HITBOX_SIZE = 14
-CRATE_AMMO_DROP_CHANCE = 0.30
+CRATE_AMMO_DROP_CHANCE = 0.35
+ENEMY_AMMO_DROP_CHANCE = 0.22
 CRATE_COUNT_COMBAT_MIN = 3
 CRATE_COUNT_COMBAT_MAX = 5
 CRATE_COUNT_PASSAGE_MIN = 1
@@ -150,18 +151,18 @@ SHOP_SPECIAL_POOL: tuple[dict[str, Any], ...] = (
     {
         "id": "special_damage",
         "name": "傷害強化",
-        "desc": "全傷害 +10%",
+        "desc": "全傷害 +15%",
         "price": 70,
         "sprite": "pickup_coin",
-        "effect": {"damage_mult": 1.10},
+        "effect": {"damage_mult": 1.15},
     },
     {
         "id": "special_fire_rate",
         "name": "疾射改裝",
-        "desc": "射速 +10%",
+        "desc": "射速 +14%",
         "price": 70,
         "sprite": "pickup_coin",
-        "effect": {"fire_rate_mult": 1.10},
+        "effect": {"fire_rate_mult": 1.14},
     },
     {
         "id": "special_ammo_full",
@@ -183,9 +184,12 @@ PLAYER_MAX_SHIELD = 5
 PLAYER_SHIELD_REGEN_DELAY = 3.0
 PLAYER_SHIELD_REGEN_INTERVAL = 1.0
 WEAPON_MIN_MAG_SIZE = 3
+WEAPON_SWITCH_DELAY = 0.12
+WHEEL_SWITCH_DEBOUNCE = 0.06
+FLOOR_DAMAGE_GROWTH_MULT = 1.06
 
 # M4.5：天賦總上限與風險池機率
-PERK_TOTAL_CAP = 14
+PERK_TOTAL_CAP = 18
 PERK_MAX_LEVEL = 4
 PERK_COST_POOL_CHANCE = 0.25
 
@@ -875,7 +879,7 @@ BOSS_SKILL_CFG: dict[str, dict[str, Any]] = {
 }
 
 # ==============================================================================
-# 天賦卡池（M4.5 重構：14 格總上限、單項 Lv.4 上限、5 星無代價、25% 代價風險池）
+# 天賦卡池（M4.5 重構：18 格總上限、單項 Lv.4 上限、5 星無代價、25% 代價風險池）
 # ==============================================================================
 def format_stars(stars: int) -> str:
     """回傳 1～5 顆星級字串（★/☆）。"""
@@ -917,9 +921,9 @@ PERKS: list[dict[str, Any]] = [
         "max_level": PERK_MAX_LEVEL,
         "is_cost": False,
         "is_supply": False,
-        "desc": "護盾上限 +1 並補滿護盾",
+        "desc": "護盾上限 +1",
         "color": COLORS["shield_fill"],
-        "effect": {"max_shield_bonus": 1, "refill_shield": True},
+        "effect": {"max_shield_bonus": 1},
     },
     # ★★★☆☆ 稀有戰鬥
     {
@@ -958,18 +962,30 @@ PERKS: list[dict[str, Any]] = [
         "color": COLORS["ammo_fill"],
         "effect": {"reserve_mult": 1.25, "refill_ammo_pct": 0.25},
     },
+    {
+        "id": "coin_drop_up",
+        "name": "金幣加成",
+        "stars": 3,
+        "weight": 16,
+        "max_level": PERK_MAX_LEVEL,
+        "is_cost": False,
+        "is_supply": False,
+        "desc": "金幣掉落量 +25%",
+        "color": COLORS["text_gold"],
+        "effect": {"coin_drop_mult": 1.25},
+    },
     # ★★★★☆ 史詩核心
     {
         "id": "fire_rate_up",
         "name": "疾風扳機",
         "stars": 4,
-        "weight": 9,
+        "weight": 11,
         "max_level": PERK_MAX_LEVEL,
         "is_cost": False,
         "is_supply": False,
-        "desc": "全武器射速／揮速 +15%",
+        "desc": "全武器射速／揮速 +20%",
         "color": COLORS["bullet_rifle"],
-        "effect": {"fire_rate_mult": 1.15},
+        "effect": {"fire_rate_mult": 1.20},
     },
     {
         "id": "vampire_heal_up",
@@ -979,9 +995,9 @@ PERKS: list[dict[str, Any]] = [
         "max_level": PERK_MAX_LEVEL,
         "is_cost": False,
         "is_supply": False,
-        "desc": "吸血近戰回血量 +2",
+        "desc": "吸血近戰回血量 +3",
         "color": COLORS["vampire_heal"],
-        "effect": {"vampire_heal_bonus": 2},
+        "effect": {"vampire_heal_bonus": 3},
     },
     {
         "id": "shield_overload",
@@ -991,34 +1007,34 @@ PERKS: list[dict[str, Any]] = [
         "max_level": PERK_MAX_LEVEL,
         "is_cost": False,
         "is_supply": False,
-        "desc": "護盾上限 +2 並立即補滿",
+        "desc": "護盾上限 +2",
         "color": COLORS["shield_fill"],
-        "effect": {"max_shield_bonus": 2, "refill_shield": True},
+        "effect": {"max_shield_bonus": 2},
     },
     # ★★★★★ 傳說純正面（嚴格無代價，權重極低）
     {
         "id": "extra_projectile",
         "name": "多重彈頭",
         "stars": 5,
-        "weight": 2,
+        "weight": 3,
         "max_level": PERK_MAX_LEVEL,
         "is_cost": False,
         "is_supply": False,
-        "desc": "遠程子彈 +1（近戰範圍 +20%）",
+        "desc": "遠程子彈 +1（近戰範圍 +25%）",
         "color": COLORS["perk_5star"],
-        "effect": {"extra_bullets": 1, "melee_radius_mult": 1.20},
+        "effect": {"extra_bullets": 1, "melee_radius_mult": 1.25},
     },
     {
         "id": "all_damage_up",
         "name": "傳說之力",
         "stars": 5,
-        "weight": 2,
+        "weight": 4,
         "max_level": PERK_MAX_LEVEL,
         "is_cost": False,
         "is_supply": False,
-        "desc": "全武器傷害 +20%",
+        "desc": "全武器傷害 +25%",
         "color": COLORS["perk_5star"],
-        "effect": {"damage_mult": 1.20},
+        "effect": {"damage_mult": 1.25},
     },
 ]
 
@@ -1032,11 +1048,11 @@ COST_PERKS: list[dict[str, Any]] = [
         "max_level": PERK_MAX_LEVEL,
         "is_cost": True,
         "is_supply": False,
-        "pros": "+ 全武器傷害 +25%",
+        "pros": "+ 全武器傷害 +30%",
         "cons": "- 最大血量 -4 (最低 5)",
-        "desc": "+ 全武器傷害 +25%\n- 最大血量 -4 (最低 5)",
+        "desc": "+ 全武器傷害 +30%\n- 最大血量 -4 (最低 5)",
         "color": COLORS["perk_cost_border"],
-        "effect": {"damage_mult": 1.25, "max_hp_delta": -4},
+        "effect": {"damage_mult": 1.30, "max_hp_delta": -4},
     },
     {
         "id": "frenzy_spread",
@@ -1046,15 +1062,14 @@ COST_PERKS: list[dict[str, Any]] = [
         "max_level": PERK_MAX_LEVEL,
         "is_cost": True,
         "is_supply": False,
-        "pros": "+ 額外子彈 +1 (近戰 +15%)",
-        "cons": "- 擴散 +10° 且傷害 -10%",
-        "desc": "+ 額外子彈 +1 (近戰 +15%)\n- 擴散 +10° 且傷害 -10%",
+        "pros": "+ 額外子彈 +1 (近戰 +20%)",
+        "cons": "- 擴散 +10°",
+        "desc": "+ 額外子彈 +1 (近戰 +20%)\n- 擴散 +10°",
         "color": COLORS["perk_cost_border"],
         "effect": {
             "extra_bullets": 1,
-            "melee_radius_mult": 1.15,
+            "melee_radius_mult": 1.20,
             "spread_bonus_deg": 10.0,
-            "damage_mult": 0.90,
         },
     },
     {
@@ -1087,7 +1102,7 @@ COST_PERKS: list[dict[str, Any]] = [
     },
 ]
 
-# 滿 14/14 上限後專用補給卡池（★☆☆☆☆，不計入天賦上限）
+# 滿 18/18 上限後專用補給卡池（★☆☆☆☆，不計入天賦上限）
 SUPPLY_PERKS: list[dict[str, Any]] = [
     {
         "id": "supply_heal",
@@ -1102,15 +1117,16 @@ SUPPLY_PERKS: list[dict[str, Any]] = [
         "effect": {"heal_amount": 10},
     },
     {
-        "id": "supply_shield",
-        "name": "護盾充能",
+        "id": "supply_ammo",
+        "name": "緊急補彈",
         "stars": 1,
         "weight": 10,
+        "max_level": 0,
         "is_cost": False,
         "is_supply": True,
-        "desc": "立即補滿護盾",
-        "color": COLORS["shield_fill"],
-        "effect": {"refill_shield": True},
+        "desc": "立即補充 50% 備彈",
+        "color": COLORS["ammo_fill"],
+        "effect": {"refill_ammo_pct": 0.50},
     },
     {
         "id": "supply_hybrid",
@@ -1120,9 +1136,9 @@ SUPPLY_PERKS: list[dict[str, Any]] = [
         "max_level": 0,
         "is_cost": False,
         "is_supply": True,
-        "desc": "回復 6 HP 並補滿護盾",
+        "desc": "回復 6 HP 並補 30% 備彈",
         "color": COLORS["vampire_heal"],
-        "effect": {"heal_amount": 6, "refill_shield": True},
+        "effect": {"heal_amount": 6, "refill_ammo_pct": 0.30},
     },
 ]
 
@@ -1142,9 +1158,9 @@ def get_floor_scale(floor: int) -> dict[str, Any]:
         boss_damage_bonus = 0
         boss_attack_rate_mult = 1.0
     else:
-        hp_mult = 1.44 + 0.28 * e + 0.04 * e * (e - 1) / 2.0
-        boss_hp_mult = 1.60 * (1.28 ** e)
-        boss_shield_bonus = 0.04 * e
+        hp_mult = 1.44 + 0.25 * e + 0.03 * e * (e - 1) / 2.0
+        boss_hp_mult = 1.60 * (1.20 ** e)
+        boss_shield_bonus = min(0.15, 0.03 * e)
         boss_damage_bonus = min(6, (e + 1) // 2)
         boss_attack_rate_mult = min(1.35, 1.0 + 0.06 * e)
 

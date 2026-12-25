@@ -133,7 +133,7 @@ class Room:
             ShopItem(
                 item_id="shield_boost",
                 name="護盾強化",
-                desc=f"護盾上限+{SHOP_SHIELD_CAP_BONUS}並回滿",
+                desc=f"護盾上限+{SHOP_SHIELD_CAP_BONUS}",
                 price=SHOP_SHIELD_COST,
                 x=cx - SHOP_ITEM_SPACING * 0.5,
                 y=cy,
@@ -141,7 +141,6 @@ class Room:
                 color=COLORS["shield_fill"],
                 effect={
                     "max_shield_bonus": SHOP_SHIELD_CAP_BONUS,
-                    "refill_shield": True,
                 },
             ),
             ShopItem(
@@ -631,6 +630,7 @@ def draw_minimap(
     floor: Floor,
     right_x: int,
     top_y: int,
+    text_cb: Any | None = None,
 ) -> None:
     """於右上角繪製清晰迷你小地圖（區分未訪、已訪、當前、寶箱與 Boss 房）。"""
     if not floor.rooms:
@@ -701,9 +701,13 @@ def draw_minimap(
         if room.room_type == "shop":
             border = COLORS["text"] if coord == floor.current_coord else COLORS["minimap_shop"]
             pygame.draw.rect(surf, border, rect, 1)
-            mfont = _get_minimap_font()
-            dollar = mfont.render("$", True, COLORS["minimap_shop"] if coord != floor.current_coord else COLORS["bg"])
-            surf.blit(dollar, dollar.get_rect(center=rect.center))
+            d_col = COLORS["minimap_shop"] if coord != floor.current_coord else COLORS["bg"]
+            if text_cb is not None:
+                text_cb("$", rect.centerx, rect.centery, d_col)
+            else:
+                mfont = _get_minimap_font()
+                dollar = mfont.render("$", True, d_col)
+                surf.blit(dollar, dollar.get_rect(center=rect.center))
         else:
             border = COLORS["text"] if coord == floor.current_coord else COLORS["bg"]
             pygame.draw.rect(surf, border, rect, 1)

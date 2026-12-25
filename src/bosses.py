@@ -611,9 +611,9 @@ class _BiomeBossBase(Boss):
         self._prev_player_pos: tuple[float, float] | None = None
         self._player_vel: tuple[float, float] = (0.0, 0.0)
 
-        # 二階白盾狀態（進入 P2 時一次性觸發，無盡加總上限 65%）
+        # 二階白盾狀態（進入 P2 時一次性觸發，無盡加總上限 60%）
         self.phase2_shield_ratio = min(
-            0.65, max(0.0, float(phase2_shield_ratio) + float(shield_bonus))
+            0.60, max(0.0, float(phase2_shield_ratio) + float(shield_bonus))
         )
         self.max_shield = 0
         self.shield = 0

@@ -37,6 +37,7 @@ from src.config import (
     SLASH_DURATION,
     WEAPON_MIN_MAG_SIZE,
     WEAPON_ORDER,
+    WEAPON_SWITCH_DELAY,
     CONFUCIUS_GLYPH_CHARS,
     CONFUCIUS_GLYPH_COLORS,
     CONFUCIUS_GLYPHS,
@@ -306,23 +307,17 @@ class Bullet:
             pygame.draw.circle(surf, (255, 255, 255), (sx - 1, sy - 1), 1)
             return
         if self.glyph:
+            sprite_key = f"bullet_confucius_{self.glyph}"
+            try:
+                g_img = sprites.get(sprite_key)
+                surf.blit(g_img, g_img.get_rect(center=(sx, sy)))
+                return
+            except KeyError:
+                pass
             g_col = CONFUCIUS_GLYPH_COLORS.get(self.glyph, COLORS["text_gold"])
             r_out = max(4, int(round(self.radius)))
             pygame.draw.circle(surf, g_col, (sx, sy), r_out + 1)
             pygame.draw.circle(surf, (24, 20, 32), (sx, sy), max(2, r_out - 1))
-            pygame.draw.circle(surf, (255, 248, 210), (sx, sy), max(1, r_out - 2), 1)
-            if self.glyph == "ren":
-                pygame.draw.line(surf, g_col, (sx - 2, sy), (sx + 2, sy), 1)
-                pygame.draw.line(surf, g_col, (sx, sy - 2), (sx, sy + 2), 1)
-            elif self.glyph == "yi":
-                pygame.draw.polygon(surf, g_col, [(sx, sy - 3), (sx + 3, sy), (sx, sy + 3), (sx - 3, sy)], 1)
-            elif self.glyph == "li":
-                pygame.draw.circle(surf, g_col, (sx, sy), 2, 1)
-            elif self.glyph == "zhi":
-                pygame.draw.circle(surf, g_col, (sx, sy), 2)
-            else:
-                pygame.draw.line(surf, g_col, (sx - 2, sy - 2), (sx + 2, sy + 2), 1)
-                pygame.draw.line(surf, g_col, (sx - 2, sy + 2), (sx + 2, sy - 2), 1)
             return
         if self.sprite_name == "bullet_blood_bat" or self.custom_color is not None:
             col = self.custom_color or COLORS["slash_edge"]
@@ -552,6 +547,9 @@ class Player:
         self.shield_regen_delay_bonus = 0.0
         self.mag_size_delta = 0
         self.reserve_mult = 1.0
+        self.coin_drop_mult = 1.0
+        self.weapon_cooldowns: dict[str, float] = {}
+        self.switch_lock_timer = 0.0
         self.attack_cooldown = 0.0
         self.recoil_timer = 0.0
         self.perk_counts: dict[str, int] = {}
@@ -658,7 +656,8 @@ class Player:
             self.reloading = False
             self.reload_timer = 0.0
             self.reload_duration = 0.0
-            self.attack_cooldown = 0.0
+            self.switch_lock_timer = max(self.switch_lock_timer, WEAPON_SWITCH_DELAY)
+            self.attack_cooldown = max(self.weapon_cooldowns.get(new_weapon_id, 0.0), self.switch_lock_timer)
 
             cfg = WEAPONS[new_weapon_id]
             if not cfg["infinite_mag"]:
@@ -675,7 +674,8 @@ class Player:
         self.reloading = False
         self.reload_timer = 0.0
         self.reload_duration = 0.0
-        self.attack_cooldown = 0.0
+        self.switch_lock_timer = max(self.switch_lock_timer, WEAPON_SWITCH_DELAY)
+        self.attack_cooldown = max(self.weapon_cooldowns.get(new_weapon_id, 0.0), self.switch_lock_timer)
 
         cfg = WEAPONS[new_weapon_id]
         if not cfg["infinite_mag"]:
@@ -735,7 +735,8 @@ class Player:
         self.reloading = False
         self.reload_timer = 0.0
         self.reload_duration = 0.0
-        self.attack_cooldown = 0.0
+        self.switch_lock_timer = max(self.switch_lock_timer, WEAPON_SWITCH_DELAY)
+        self.attack_cooldown = max(self.weapon_cooldowns.get(self.weapon_id, 0.0), self.switch_lock_timer)
         return True
 
     def cycle_weapon(self, delta: int) -> bool:
@@ -865,16 +866,17 @@ class Player:
 
     def try_attack(self) -> tuple[list[Bullet], SlashFX | None, str | None]:
         """嘗試攻擊；回傳 (新子彈列表, 近戰揮砍或 None, 音效名稱或 None)。"""
-        if self.reloading or self.attack_cooldown > 0.0:
+        wid = self.weapon_id
+        if self.reloading or self.switch_lock_timer > 0.0 or self.weapon_cooldowns.get(wid, 0.0) > 0.0:
             return [], None, None
 
         cfg = self.weapon_cfg
-        wid = self.weapon_id
         cd = float(cfg["cooldown"]) / max(0.1, self.effective_fire_rate_mult)
         eff_dmg = self.get_effective_damage(int(cfg["damage"]))
 
         if cfg["is_melee"]:
-            self.attack_cooldown = cd
+            self.weapon_cooldowns[wid] = cd
+            self.attack_cooldown = max(cd, self.switch_lock_timer)
             self.recoil_timer = 0.09
             base_hc = float(cfg["heal_chance"])
             base_ha = int(cfg["heal_amount"])
@@ -915,7 +917,9 @@ class Player:
 
             if not ammo_refund:
                 self.ammo[wid] -= 1
-            self.attack_cooldown = cd * (0.55 if ammo_refund else 1.0)
+            wine_cd = cd * (0.55 if ammo_refund else 1.0)
+            self.weapon_cooldowns[wid] = wine_cd
+            self.attack_cooldown = max(wine_cd, self.switch_lock_timer)
             self.recoil_timer = 0.08
             self.wine_shot_counter += 1
             if trick == "devil_blessing":
@@ -988,7 +992,8 @@ class Player:
                     self.wine_last_notice = "溫故知新：竹簡護體！"
 
             self.ammo[wid] -= 1
-            self.attack_cooldown = cd
+            self.weapon_cooldowns[wid] = cd
+            self.attack_cooldown = max(cd, self.switch_lock_timer)
             self.recoil_timer = 0.06
             base_g_dmg = CONFUCIUS_YI_DAMAGE if glyph == "yi" else int(cfg["damage"])
             eff_g_dmg = self.get_effective_damage(base_g_dmg)
@@ -1037,7 +1042,8 @@ class Player:
             return [], None, None
 
         self.ammo[wid] -= 1
-        self.attack_cooldown = cd
+        self.weapon_cooldowns[wid] = cd
+        self.attack_cooldown = max(cd, self.switch_lock_timer)
         self.recoil_timer = 0.07
 
         dx = math.cos(self.aim_angle)
@@ -1098,7 +1104,7 @@ class Player:
         return self.hp - before
 
     def apply_perk(self, perk: dict[str, Any]) -> None:
-        """套用天賦或補給卡效果至玩家屬性；補給卡不計入 14 格上限。"""
+        """套用天賦或補給卡效果至玩家屬性；補給卡不計入 18 格上限。"""
         effect = perk.get("effect", {})
         if "max_hp_bonus" in effect:
             self.max_hp = max(PLAYER_MIN_MAX_HP, self.max_hp + int(effect["max_hp_bonus"]))
@@ -1148,8 +1154,8 @@ class Player:
                 self.reserve_ammo[wid] = min(max_res, self.reserve_ammo.get(wid, 0) + gain)
         if "max_shield_bonus" in effect:
             self.max_shield += int(effect["max_shield_bonus"])
-        if effect.get("refill_shield"):
-            self.shield = self.max_shield
+        if "coin_drop_mult" in effect:
+            self.coin_drop_mult *= float(effect["coin_drop_mult"])
 
         if not perk.get("is_supply", False):
             pid = str(perk.get("id", "unknown"))
@@ -1200,8 +1206,16 @@ class Player:
             self.skill_cooldown_timer = max(0.0, self.skill_cooldown_timer - dt)
         if self.skill_buff_timer > 0.0:
             self.skill_buff_timer = max(0.0, self.skill_buff_timer - dt)
-        if self.attack_cooldown > 0.0:
-            self.attack_cooldown = max(0.0, self.attack_cooldown - dt)
+        if self.weapon_cooldowns:
+            self.weapon_cooldowns = {
+                w: v - dt for w, v in self.weapon_cooldowns.items() if v - dt > 0.0
+            }
+        if self.switch_lock_timer > 0.0:
+            self.switch_lock_timer = max(0.0, self.switch_lock_timer - dt)
+        self.attack_cooldown = max(
+            self.weapon_cooldowns.get(self.weapon_id, 0.0),
+            self.switch_lock_timer,
+        )
         if self.recoil_timer > 0.0:
             self.recoil_timer = max(0.0, self.recoil_timer - dt)
         if self.bamboo_slips_timer > 0.0:
@@ -2168,6 +2182,7 @@ class ShopItem:
         font_sm: pygame.font.Font,
         cam_x: float,
         cam_y: float,
+        draw_text: bool = True,
     ) -> None:
         if self.purchased:
             return
@@ -2182,7 +2197,9 @@ class ShopItem:
         img = sprites.get(self.sprite_name)
         surf.blit(img, img.get_rect(center=(sx, int(round(sy - 4 + bob)))))
 
-        # 地上名稱與價格
+        if not draw_text:
+            return
+        # 地上名稱與價格（直接繪製於傳入畫布時的降級相容路徑）
         name_lbl = font_sm.render(self.name, True, COLORS["text"])
         price_lbl = font_sm.render(f"{self.price}G", True, COLORS["text_gold"])
         nr = name_lbl.get_rect(center=(sx, sy + 18))

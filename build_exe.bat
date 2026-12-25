@@ -17,7 +17,7 @@ if exist dist rmdir /s /q dist
 if exist SoulDungeon.spec del /q SoulDungeon.spec
 
 echo [3/3] Building SoulDungeon.exe (single file, no console)...
-python -m PyInstaller --noconfirm --clean --onefile --windowed --name SoulDungeon main.py
+python -m PyInstaller --noconfirm --clean --onefile --windowed --add-data "assets;assets" --name SoulDungeon main.py
 if errorlevel 1 (
     echo [ERROR] PyInstaller build failed.
     pause

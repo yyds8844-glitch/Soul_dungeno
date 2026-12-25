@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import math
+from pathlib import Path
 import random
+import sys
 from typing import Any
 
 import pygame
@@ -38,6 +40,8 @@ from src.config import (
     CONFUCIUS_ZHI_MARK_DURATION,
     COST_PERKS,
     CRATE_AMMO_DROP_CHANCE,
+    ENEMY_AMMO_DROP_CHANCE,
+    FLOOR_DAMAGE_GROWTH_MULT,
     FPS,
     INTERACT_RADIUS,
     MAIN_FLOORS,
@@ -57,6 +61,7 @@ from src.config import (
     WEAPON_DROP_MIN_PORTAL_DIST,
     WEAPON_PICKUP_RADIUS,
     WEAPONS,
+    WHEEL_SWITCH_DEBOUNCE,
     WINDOW_HEIGHT,
     WINDOW_SIZE,
     WINDOW_WIDTH,
@@ -94,12 +99,42 @@ from src.save import SaveManager, format_duration
 from src.sprites import SpriteBank
 
 
-def _load_cjk_font(size: int) -> pygame.font.Font:
-    """載入支援繁中與星號符號的系統字型，失敗時降級至預設字型。"""
+def _resource_path(rel_path: str) -> Path:
+    """取得資源檔路徑（同時相容原始碼執行與 PyInstaller --onefile 的 sys._MEIPASS）。"""
+    base_dir = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
+    return base_dir / rel_path
+
+
+# 方案 A：保留 480×270 像素畫面，文字改畫在 1280×720 視窗並開啟反鋸齒
+UI_FONT_REGULAR_FILE = "SoulDungeonTC-Regular.otf"
+UI_FONT_BOLD_FILE = "SoulDungeonTC-Bold.otf"
+UI_FONT_SM_SIZE = 16
+UI_FONT_MD_SIZE = 20
+UI_FONT_LG_SIZE = 36
+UI_FONT_ROLES: dict[str, tuple[str, int, bool]] = {
+    "sm": (UI_FONT_REGULAR_FILE, UI_FONT_SM_SIZE, False),
+    "md": (UI_FONT_BOLD_FILE, UI_FONT_MD_SIZE, True),
+    "lg": (UI_FONT_BOLD_FILE, UI_FONT_LG_SIZE, True),
+}
+
+
+def _load_cjk_font(
+    size: int,
+    filename: str = UI_FONT_REGULAR_FILE,
+    bold: bool = False,
+) -> pygame.font.Font:
+    """優先載入內建精簡繁中向量字型（反鋸齒），失敗時降級至系統字型或預設字型。"""
+    font_path = _resource_path(f"assets/fonts/{filename}")
+    if font_path.is_file():
+        try:
+            return pygame.font.Font(str(font_path), size)
+        except Exception:
+            pass
     try:
         font = pygame.font.SysFont(
-            "microsoftjhengheiui,microsoftjhenghei,pingfangtc,notosanstc,simhei,arialunicode",
+            "notosanscjktc,microsoftjhengheiui,microsoftjhenghei,pingfangtc,notosanstc,simhei,arialunicode",
             size,
+            bold=bold,
         )
         if font is not None:
             return font
@@ -151,13 +186,25 @@ class Game:
         self.screen = pygame.display.set_mode(WINDOW_SIZE)
         self.is_fullscreen = False
         self.canvas = pygame.Surface(VIRTUAL_SIZE)
+        self.hud_canvas = pygame.Surface(VIRTUAL_SIZE, pygame.SRCALPHA)
+        self.overlay_canvas = pygame.Surface(VIRTUAL_SIZE, pygame.SRCALPHA)
         self.clock = pygame.time.Clock()
         self.running = True
 
-        # 字型（支援繁中與 ★/☆ 符號，零外部資源）
-        self.font_sm = _load_cjk_font(9)
-        self.font_md = _load_cjk_font(12)
-        self.font_lg = _load_cjk_font(19)
+        # 視窗層高解析反鋸齒繁中字型（基準 1280×720 下為 16px / 20px / 36px）
+        self._font_cache: dict[tuple[str, int], pygame.font.Font] = {}
+        self._text_cache: dict[tuple[str, int, str, tuple[int, int, int]], pygame.Surface] = {}
+        self._role_sizes: dict[str, int] = {
+            role: base_sz for role, (_, base_sz, _) in UI_FONT_ROLES.items()
+        }
+        self._present_rect = pygame.Rect(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT)
+        self._ui_scale: float = WINDOW_WIDTH / VIRTUAL_WIDTH
+        self._world_text_cmds: list[tuple[Any, ...]] = []
+        self._hud_text_cmds: list[tuple[Any, ...]] = []
+        self._overlay_text_cmds: list[tuple[Any, ...]] = []
+        self.font_sm = self._get_role_font("sm")
+        self.font_md = self._get_role_font("md")
+        self.font_lg = self._get_role_font("lg")
 
         # 精靈快取、生態換皮快取、8-bit 合成音效與局外存檔
         self.sprites = SpriteBank()
@@ -193,6 +240,7 @@ class Game:
         self.title_menu_index = 0
         self.shake_mag = 0.0
         self._empty_warn_timer = 0.0
+        self._wheel_switch_cd = 0.0
 
         # UI 按鈕矩形
         self.perk_choices: list[dict[str, Any]] = []
@@ -258,6 +306,7 @@ class Game:
 
     def _start_next_floor(self) -> None:
         next_num = self.floor.floor_num + 1
+        self.player.damage_mult *= FLOOR_DAMAGE_GROWTH_MULT
         self.floor = generate_floor(next_num, owned_weapons=self.player.owned_weapons)
         if self.save.update_best_floor(next_num):
             self.run_new_record["new_best_floor"] = True
@@ -269,6 +318,10 @@ class Game:
         tag = f"F{next_num} {biome['name']}" + (" (ENDLESS)" if self.floor.scale["is_endless"] else "")
         self.floating_texts.append(
             FloatingText(self.player.x, self.player.y - 18, tag, COLORS["text_gold"], life=1.1)
+        )
+        growth_pct = int(round((FLOOR_DAMAGE_GROWTH_MULT - 1.0) * 100))
+        self.floating_texts.append(
+            FloatingText(self.player.x, self.player.y - 31, f"樓層成長：全傷害 +{growth_pct}%", COLORS["vampire_heal"], life=1.25)
         )
 
     def _open_perk_select(self) -> None:
@@ -338,6 +391,7 @@ class Game:
         }
         self.shake_mag = 0.0
         self._empty_warn_timer = 0.0
+        self._wheel_switch_cd = 0.0
         self.perk_choices.clear()
         self.perk_rects.clear()
         self.player = Player(0.0, 0.0, char_id=self.selected_char_id)
@@ -444,7 +498,7 @@ class Game:
                     life=0.38,
                     size=2,
                 )
-                chest_coins = random.randint(COIN_CHEST_DROP_MIN, COIN_CHEST_DROP_MAX)
+                chest_coins = max(1, int(round(random.randint(COIN_CHEST_DROP_MIN, COIN_CHEST_DROP_MAX) * self.player.coin_drop_mult)))
                 spawn_coin_burst(
                     room.pickups,
                     room.chest.x,
@@ -754,10 +808,9 @@ class Game:
                         self.endless_mode = True
                         self._open_perk_select()
             elif event.type == pygame.MOUSEWHEEL and self.state == "PLAYING":
-                if event.y > 0:
-                    self.player.cycle_weapon(-1)
-                elif event.y < 0:
-                    self.player.cycle_weapon(1)
+                if self._wheel_switch_cd <= 0.0 and event.y != 0:
+                    if self.player.cycle_weapon(-1 if event.y > 0 else 1):
+                        self._wheel_switch_cd = WHEEL_SWITCH_DEBOUNCE
 
     def _damage_player(self, amount: int) -> None:
         if self.player.take_damage(amount):
@@ -797,7 +850,7 @@ class Game:
         if room.room_type == "combat":
             cx, cy = room.width * 0.5, room.height * 0.5
             room.pickups.append(Pickup("hp", cx - 12, cy, value=4))
-            room.pickups.append(Pickup("shield", cx + 12, cy, value=2))
+            room.pickups.append(Pickup("ammo", cx + 12, cy, value=1))
         elif room.room_type == "boss":
             self.audio.play("level_clear")
             if self.save.update_best_floor(self.floor.floor_num):
@@ -810,7 +863,7 @@ class Game:
             px = room.width * 0.5
             py = room.height * 0.5
             room.portal = Portal(px, py)
-            boss_coins = random.randint(COIN_BOSS_DROP_MIN, COIN_BOSS_DROP_MAX)
+            boss_coins = max(1, int(round(random.randint(COIN_BOSS_DROP_MIN, COIN_BOSS_DROP_MAX) * self.player.coin_drop_mult)))
             boss_orbs = random.randint(COIN_BOSS_ORB_MIN, COIN_BOSS_ORB_MAX)
             spawn_coin_burst(
                 room.pickups,
@@ -880,8 +933,6 @@ class Game:
             self.player.heal(int(eff["heal_amount"]))
         if "max_shield_bonus" in eff:
             self.player.max_shield += int(eff["max_shield_bonus"])
-        if eff.get("refill_shield"):
-            self.player.shield = self.player.max_shield
         if "damage_mult" in eff:
             self.player.damage_mult *= float(eff["damage_mult"])
         if "fire_rate_mult" in eff:
@@ -945,9 +996,18 @@ class Game:
             )
 
     def _maybe_drop_enemy_coin(self, room: Any, x: float, y: float) -> None:
-        if random.random() < COIN_ENEMY_DROP_CHANCE:
-            amount = random.randint(COIN_ENEMY_DROP_MIN, COIN_ENEMY_DROP_MAX)
+        coin_mult = self.player.coin_drop_mult
+        chance = min(1.0, COIN_ENEMY_DROP_CHANCE * coin_mult)
+        dropped_coin = False
+        if random.random() < chance:
+            base_amount = random.randint(COIN_ENEMY_DROP_MIN, COIN_ENEMY_DROP_MAX)
+            amount = max(1, int(round(base_amount * coin_mult)))
             spawn_coin_burst(room.pickups, x, y, amount, orb_count=1)
+            dropped_coin = True
+        if random.random() < ENEMY_AMMO_DROP_CHANCE:
+            ox = 8.0 if dropped_coin else 0.0
+            ax = max(TILE_SIZE * 1.5, min(room.width - TILE_SIZE * 1.5, x + ox))
+            room.pickups.append(Pickup("ammo", ax, y, value=1))
 
     def _damage_crate(self, room: Any, crate: Crate) -> None:
         if crate.take_damage(1):
@@ -1177,6 +1237,8 @@ class Game:
         self.run_elapsed_sec += dt
         if self._empty_warn_timer > 0.0:
             self._empty_warn_timer = max(0.0, self._empty_warn_timer - dt)
+        if self._wheel_switch_cd > 0.0:
+            self._wheel_switch_cd = max(0.0, self._wheel_switch_cd - dt)
         room = self.floor.current_room
 
         keys = pygame.key.get_pressed()
@@ -1847,12 +1909,88 @@ class Game:
                 elif tile == 3:
                     self.canvas.blit(pillar_tile, (px, py))
                 else:
-                    if biome_id == "magma":
-                        use_alt = ((r * 31 + c * 17 + r * c * 7) & 15) == 0
-                    else:
-                        use_alt = (r * 7 + c * 13) % 5 == 0
+                    use_alt = ((r * 31 + c * 17 + r * c * 7) & 15) == 0
                     f_img = floor_1 if use_alt else floor_0
                     self.canvas.blit(f_img, (px, py))
+
+    def _get_role_font(self, role: str) -> pygame.font.Font:
+        filename, base_sz, is_bold = UI_FONT_ROLES[role]
+        px_size = self._role_sizes.get(role, base_sz)
+        key = (filename, px_size)
+        font = self._font_cache.get(key)
+        if font is None:
+            font = _load_cjk_font(px_size, filename, bold=is_bold)
+            self._font_cache[key] = font
+        return font
+
+    def _sync_ui_fonts(self, present_rect: pygame.Rect) -> None:
+        self._present_rect = present_rect
+        self._ui_scale = present_rect.w / VIRTUAL_WIDTH
+        ratio = present_rect.h / WINDOW_HEIGHT
+        changed = False
+        for role, (_, base_sz, _) in UI_FONT_ROLES.items():
+            min_sz = 12 if role == "sm" else (14 if role == "md" else 22)
+            new_sz = max(min_sz, int(round(base_sz * ratio)))
+            if self._role_sizes.get(role) != new_sz:
+                self._role_sizes[role] = new_sz
+                changed = True
+        if changed:
+            self._text_cache.clear()
+            self.font_sm = self._get_role_font("sm")
+            self.font_md = self._get_role_font("md")
+            self.font_lg = self._get_role_font("lg")
+
+    def _vx_to_sx(self, vx: float) -> int:
+        r = self._present_rect
+        return int(round(r.x + vx * r.w / VIRTUAL_WIDTH))
+
+    def _vy_to_sy(self, vy: float) -> int:
+        r = self._present_rect
+        return int(round(r.y + vy * r.h / VIRTUAL_HEIGHT))
+
+    def _queue_text(
+        self,
+        layer: list[tuple[Any, ...]],
+        role: str,
+        text: str,
+        color: tuple[int, int, int],
+        vx: float,
+        vy: float,
+        anchor: str = "topleft",
+        shadow: bool = False,
+        shadow_offset: tuple[int, int] = (1, 1),
+    ) -> None:
+        if not text:
+            return
+        layer.append((role, text, color, vx, vy, anchor, shadow, shadow_offset))
+
+    def _render_text_cached(
+        self,
+        role: str,
+        text: str,
+        color: tuple[int, int, int],
+    ) -> pygame.Surface:
+        px_size = self._role_sizes[role]
+        key = (role, px_size, text, color)
+        surf = self._text_cache.get(key)
+        if surf is None:
+            if len(self._text_cache) > 640:
+                self._text_cache.clear()
+            surf = self._get_role_font(role).render(text, True, color)
+            self._text_cache[key] = surf
+        return surf
+
+    def _flush_text_layer(self, layer: list[tuple[Any, ...]]) -> None:
+        shadow_col = COLORS["bg"]
+        for role, text, color, vx, vy, anchor, shadow, soff in layer:
+            sx = self._vx_to_sx(vx)
+            sy = self._vy_to_sy(vy)
+            lbl = self._render_text_cached(role, text, color)
+            rect = lbl.get_rect(**{anchor: (sx, sy)})
+            if shadow:
+                sh = self._render_text_cached(role, text, shadow_col)
+                self.screen.blit(sh, rect.move(soff[0], soff[1]))
+            self.screen.blit(lbl, rect)
 
     def _draw_interact_prompt(self, rcam_x: float, rcam_y: float) -> None:
         room = self.floor.current_room
@@ -1896,20 +2034,29 @@ class Game:
                 tx, ty = room.portal.x, room.portal.y - 16
 
         if prompt:
-            lbl = self.font_sm.render(prompt, True, prompt_col)
-            rect = lbl.get_rect(center=(int(round(tx - rcam_x)), int(round(ty - rcam_y))))
-            self.canvas.blit(self.font_sm.render(prompt, True, COLORS["bg"]), rect.move(1, 1))
-            self.canvas.blit(lbl, rect)
+            self._queue_text(
+                self._hud_text_cmds,
+                "sm",
+                prompt,
+                prompt_col,
+                tx - rcam_x,
+                ty - rcam_y,
+                anchor="center",
+                shadow=True,
+                shadow_offset=(1, 1),
+            )
 
     def _draw_crosshair(self) -> None:
-        cx = int(round(self.mouse_vx))
-        cy = int(round(self.mouse_vy))
+        # 繪製於視窗最上層，維持銳利像素風格準星且不被遮罩覆蓋
+        cx = self._vx_to_sx(self.mouse_vx)
+        cy = self._vy_to_sy(self.mouse_vy)
+        u = max(2, int(round(self._ui_scale)))
         color = COLORS["player_visor"]
-        pygame.draw.line(self.canvas, color, (cx - 4, cy), (cx - 2, cy), 1)
-        pygame.draw.line(self.canvas, color, (cx + 2, cy), (cx + 4, cy), 1)
-        pygame.draw.line(self.canvas, color, (cx, cy - 4), (cx, cy - 2), 1)
-        pygame.draw.line(self.canvas, color, (cx, cy + 2), (cx, cy + 4), 1)
-        self.canvas.set_at((cx, cy), COLORS["text"])
+        pygame.draw.rect(self.screen, color, (cx - 4 * u, cy - u // 2, 2 * u, u))
+        pygame.draw.rect(self.screen, color, (cx + 2 * u, cy - u // 2, 2 * u, u))
+        pygame.draw.rect(self.screen, color, (cx - u // 2, cy - 4 * u, u, 2 * u))
+        pygame.draw.rect(self.screen, color, (cx - u // 2, cy + 2 * u, u, 2 * u))
+        pygame.draw.rect(self.screen, COLORS["text"], (cx - u // 2, cy - u // 2, u, u))
 
     def _draw_bar(
         self,
@@ -1920,13 +2067,15 @@ class Game:
         ratio: float,
         fill_color: tuple[int, int, int],
         bg_color: tuple[int, int, int],
+        target: pygame.Surface | None = None,
     ) -> None:
+        surf = target if target is not None else self.hud_canvas
         ratio = max(0.0, min(1.0, ratio))
-        pygame.draw.rect(self.canvas, bg_color, (x, y, w, h))
+        pygame.draw.rect(surf, (*bg_color[:3], 255), (x, y, w, h))
         fill_w = int(round(w * ratio))
         if fill_w > 0:
-            pygame.draw.rect(self.canvas, fill_color, (x, y, fill_w, h))
-        pygame.draw.rect(self.canvas, COLORS["panel_border"], (x, y, w, h), 1)
+            pygame.draw.rect(surf, (*fill_color[:3], 255), (x, y, fill_w, h))
+        pygame.draw.rect(surf, (*COLORS["panel_border"][:3], 255), (x, y, w, h), 1)
 
     def _draw_hud(self) -> None:
         p = self.player
@@ -1935,15 +2084,24 @@ class Game:
         # 左上角：血條、護盾條、衝刺冷卻條、Q 技能條、樓層生態資訊
         bar_x, bar_w, bar_h = 8, 76, 7
         self._draw_bar(bar_x, 8, bar_w, bar_h, p.hp / max(1, p.max_hp), COLORS["hp_fill"], COLORS["hp_bg"])
-        self.canvas.blit(self.font_sm.render(f"HP {p.hp}/{p.max_hp}", True, COLORS["text"]), (bar_x + bar_w + 4, 7))
+        self._queue_text(
+            self._hud_text_cmds, "sm", f"HP {p.hp}/{p.max_hp}", COLORS["text"],
+            bar_x + bar_w + 4, 8 + bar_h * 0.5, anchor="midleft", shadow=True,
+        )
 
         self._draw_bar(bar_x, 18, bar_w, bar_h, p.shield / max(1, p.max_shield), COLORS["shield_fill"], COLORS["shield_bg"])
-        self.canvas.blit(self.font_sm.render(f"SH {p.shield}/{p.max_shield}", True, COLORS["text"]), (bar_x + bar_w + 4, 17))
+        self._queue_text(
+            self._hud_text_cmds, "sm", f"SH {p.shield}/{p.max_shield}", COLORS["text"],
+            bar_x + bar_w + 4, 18 + bar_h * 0.5, anchor="midleft", shadow=True,
+        )
 
         dash_ratio = p.dash_cooldown_progress
         dash_color = COLORS["dash_trail"] if dash_ratio >= 1.0 else COLORS["text_dim"]
         self._draw_bar(bar_x, 28, bar_w, 5, dash_ratio, dash_color, COLORS["reload_bg"])
-        self.canvas.blit(self.font_sm.render("DASH OK" if dash_ratio >= 1.0 else "DASH CD", True, COLORS["text_dim"]), (bar_x + bar_w + 4, 26))
+        self._queue_text(
+            self._hud_text_cmds, "sm", "DASH OK" if dash_ratio >= 1.0 else "DASH CD",
+            COLORS["text_dim"], bar_x + bar_w + 4, 28 + 2.5, anchor="midleft", shadow=True,
+        )
 
         # Q 主動技能冷卻／持續條
         if p.skill_buff_active:
@@ -1959,25 +2117,34 @@ class Game:
             q_col = COLORS["text_dim"]
             q_txt = f"[Q] {p.skill_name} 冷卻 {p.skill_cooldown_timer:.1f}s"
         self._draw_bar(bar_x, 37, bar_w, 5, q_ratio, q_col, COLORS["reload_bg"])
-        self.canvas.blit(self.font_sm.render(q_txt, True, q_col), (bar_x + bar_w + 4, 34))
+        self._queue_text(
+            self._hud_text_cmds, "sm", q_txt, q_col,
+            bar_x + bar_w + 4, 37 + 2.5, anchor="midleft", shadow=True,
+        )
 
         biome = get_biome_for_floor(self.floor.floor_num)
         floor_label = f"F{self.floor.floor_num}" + (" ENDLESS" if self.floor.scale["is_endless"] else f"/{MAIN_FLOORS}")
         wave_tag = ""
         if room.room_type == "combat" and room.spawned and not room.cleared:
             wave_tag = f" W{room.wave}/{room.total_waves}"
-        self.canvas.blit(
-            self.font_sm.render(f"{floor_label} {biome['name']} {room.room_type.upper()}{wave_tag}", True, COLORS["text_gold"]),
-            (bar_x, 47),
+        self._queue_text(
+            self._hud_text_cmds, "sm",
+            f"{floor_label} {biome['name']} {room.room_type.upper()}{wave_tag}",
+            COLORS["text_gold"], bar_x, 49, anchor="topleft", shadow=True,
         )
-        self.canvas.blit(self.font_sm.render(f"金幣：{self.run_coins}", True, COLORS["text_gold"]), (bar_x, 60))
+        self._queue_text(
+            self._hud_text_cmds, "sm", f"金幣：{self.run_coins}",
+            COLORS["text_gold"], bar_x, 60, anchor="topleft", shadow=True,
+        )
 
         # 右上角：當前武器與彈匣／備彈／換彈條
         cfg = p.weapon_cfg
         slot_num = p.weapon_index + 1
         w_col = COLORS["weapon_drop_glow"] if cfg.get("exclusive") else COLORS["text"]
-        w_txt = self.font_md.render(f"[{slot_num}] {cfg['name']}", True, w_col)
-        self.canvas.blit(w_txt, w_txt.get_rect(topright=(VIRTUAL_WIDTH - 8, 6)))
+        self._queue_text(
+            self._hud_text_cmds, "md", f"[{slot_num}] {cfg['name']}",
+            w_col, VIRTUAL_WIDTH - 8, 6, anchor="topright", shadow=True,
+        )
 
         if cfg["infinite_mag"]:
             ammo_str = "彈藥: 無限"
@@ -1994,13 +2161,15 @@ class Game:
             ammo_str = f"彈匣 / 備彈: {cur_mag} / {cur_res}"
             ammo_col = COLORS["hp_fill"] if (cur_mag == 0 and cur_res == 0) else COLORS["text_dim"]
 
-        ammo_txt = self.font_sm.render(ammo_str, True, ammo_col)
-        self.canvas.blit(ammo_txt, ammo_txt.get_rect(topright=(VIRTUAL_WIDTH - 8, 23)))
+        self._queue_text(
+            self._hud_text_cmds, "sm", ammo_str,
+            ammo_col, VIRTUAL_WIDTH - 8, 20, anchor="topright", shadow=True,
+        )
 
-        minimap_top = 37
+        minimap_top = 34
         if p.reloading:
-            self._draw_bar(VIRTUAL_WIDTH - 78, 36, 70, 5, p.reload_progress, COLORS["reload_fill"], COLORS["reload_bg"])
-            minimap_top = 45
+            self._draw_bar(VIRTUAL_WIDTH - 78, 33, 70, 5, p.reload_progress, COLORS["reload_fill"], COLORS["reload_bg"])
+            minimap_top = 42
 
         # M9 傳說武器狀態標籤
         if p.weapon_id == "fams_wine":
@@ -2011,9 +2180,11 @@ class Game:
                 "hell": COLORS["wine_hell"],
                 "pukey": COLORS["pukey_pink"],
             }.get(cup, COLORS["wine_gold"])
-            cup_surf = self.font_sm.render(f"下杯：{cup_lbl}", True, cup_col)
-            self.canvas.blit(cup_surf, cup_surf.get_rect(topright=(VIRTUAL_WIDTH - 8, minimap_top - 1)))
-            minimap_top += 11
+            self._queue_text(
+                self._hud_text_cmds, "sm", f"下杯：{cup_lbl}",
+                cup_col, VIRTUAL_WIDTH - 8, minimap_top - 1, anchor="topright", shadow=True,
+            )
+            minimap_top += 10
             if p.wine_trick_card:
                 trick_map = {
                     "heaven_hell": "地獄酒必中",
@@ -2021,20 +2192,31 @@ class Game:
                     "breakthrough": "貫穿戲法",
                     "reset_shot": "免費續杯",
                 }
-                t_surf = self.font_sm.render(f"戲法：{trick_map.get(p.wine_trick_card, p.wine_trick_card)}", True, COLORS["wine_gold"])
-                self.canvas.blit(t_surf, t_surf.get_rect(topright=(VIRTUAL_WIDTH - 8, minimap_top - 1)))
-                minimap_top += 11
+                self._queue_text(
+                    self._hud_text_cmds, "sm",
+                    f"戲法：{trick_map.get(p.wine_trick_card, p.wine_trick_card)}",
+                    COLORS["wine_gold"], VIRTUAL_WIDTH - 8, minimap_top - 1, anchor="topright", shadow=True,
+                )
+                minimap_top += 10
         elif p.weapon_id == "analects_of_confucius":
             next_g = CONFUCIUS_GLYPHS[p.confucius_glyph_idx % len(CONFUCIUS_GLYPHS)]
             g_char = CONFUCIUS_GLYPH_CHARS[next_g]
             g_col = CONFUCIUS_GLYPH_COLORS[next_g]
             slip_tag = f" 竹簡{p.bamboo_slips_timer:.1f}s" if p.bamboo_slips_timer > 0.0 else ""
-            g_surf = self.font_sm.render(f"下字：{g_char} 溫故{p.wengu_stacks}/{CONFUCIUS_WENGU_MAX_STACKS}{slip_tag}", True, g_col)
-            self.canvas.blit(g_surf, g_surf.get_rect(topright=(VIRTUAL_WIDTH - 8, minimap_top - 1)))
-            minimap_top += 11
+            self._queue_text(
+                self._hud_text_cmds, "sm",
+                f"下字：{g_char} 溫故{p.wengu_stacks}/{CONFUCIUS_WENGU_MAX_STACKS}{slip_tag}",
+                g_col, VIRTUAL_WIDTH - 8, minimap_top - 1, anchor="topright", shadow=True,
+            )
+            minimap_top += 10
 
         # 右上角迷你小地圖
-        draw_minimap(self.canvas, self.floor, VIRTUAL_WIDTH - 8, minimap_top)
+        def _minimap_text(txt: str, cx: int, cy: int, col: tuple[int, int, int]) -> None:
+            self._queue_text(
+                self._hud_text_cmds, "sm", txt, col, cx, cy, anchor="center", shadow=False,
+            )
+
+        draw_minimap(self.hud_canvas, self.floor, VIRTUAL_WIDTH - 8, minimap_top, text_cb=_minimap_text)
 
         # 底部 Boss 大血條（含 P2 薄白盾疊加條）
         if room.boss is not None and room.boss.alive:
@@ -2048,7 +2230,7 @@ class Game:
                 sh_ratio = room.boss.shield / max(1, room.boss.max_shield)
                 sh_w = int(round(bw * max(0.0, min(1.0, sh_ratio))))
                 if sh_w > 0:
-                    pygame.draw.rect(self.canvas, COLORS["boss_shield"], (bx, by, sh_w, 3))
+                    pygame.draw.rect(self.hud_canvas, (*COLORS["boss_shield"][:3], 255), (bx, by, sh_w, 3))
 
             b_drunk = int(getattr(room.boss, "drunk", 0))
             b_stun = float(getattr(room.boss, "stun_timer", 0.0))
@@ -2063,27 +2245,38 @@ class Game:
             stun_tag = "  [眩暈]" if b_stun > 0.0 else ""
             zhi_tag = "  [智·易傷]" if b_zhi > 0.0 else ""
             b_title = f"{b_name}  P{room.boss.phase}  {room.boss.hp}/{room.boss.max_hp}{sh_tag}{state_tag}{drunk_tag}{stun_tag}{zhi_tag}"
-            lbl = self.font_sm.render(b_title, True, COLORS["text"])
-            self.canvas.blit(lbl, lbl.get_rect(center=(VIRTUAL_WIDTH // 2, by - 7)))
+            self._queue_text(
+                self._hud_text_cmds, "sm", b_title, COLORS["text"],
+                VIRTUAL_WIDTH // 2, by - 7, anchor="center", shadow=True,
+            )
 
         # 左下角靜音狀態提示
         mute_lbl = "[M] SFX: OFF" if self.audio.muted else "[M] SFX: ON"
         mute_col = COLORS["hp_fill"] if self.audio.muted else COLORS["text_dim"]
-        self.canvas.blit(self.font_sm.render(mute_lbl, True, mute_col), (8, VIRTUAL_HEIGHT - 14))
+        self._queue_text(
+            self._hud_text_cmds, "sm", mute_lbl, mute_col,
+            8, VIRTUAL_HEIGHT - 6, anchor="bottomleft", shadow=True,
+        )
 
     def _draw_title(self) -> None:
         self._draw_overlay_bg()
-        title = self.font_lg.render("SOUL DUNGEON", True, COLORS["text_gold"])
-        self.canvas.blit(title, title.get_rect(center=(VIRTUAL_WIDTH // 2, 56)))
-        sub = self.font_sm.render("Pixel Roguelite Shooter", True, COLORS["player_visor"])
-        self.canvas.blit(sub, sub.get_rect(center=(VIRTUAL_WIDTH // 2, 78)))
+        self._queue_text(
+            self._overlay_text_cmds, "lg", "SOUL DUNGEON", COLORS["text_gold"],
+            VIRTUAL_WIDTH // 2, 54, anchor="center", shadow=True, shadow_offset=(2, 2),
+        )
+        self._queue_text(
+            self._overlay_text_cmds, "sm", "Pixel Roguelite Shooter", COLORS["player_visor"],
+            VIRTUAL_WIDTH // 2, 76, anchor="center", shadow=True,
+        )
 
         best_str = (
             f"第 {self.save.best_floor} 層" if self.save.best_floor > 0 else "尚無紀錄"
         )
         summary = f"最高層數：{best_str}    ｜    金幣：{self.save.coins}"
-        sum_lbl = self.font_sm.render(summary, True, COLORS["text_gold"])
-        self.canvas.blit(sum_lbl, sum_lbl.get_rect(center=(VIRTUAL_WIDTH // 2, 99)))
+        self._queue_text(
+            self._overlay_text_cmds, "sm", summary, COLORS["text_gold"],
+            VIRTUAL_WIDTH // 2, 99, anchor="center", shadow=True,
+        )
 
         mx, my = int(round(self.mouse_vx)), int(round(self.mouse_vy))
         buttons = (
@@ -2093,15 +2286,17 @@ class Game:
         for idx, rect, label, accent in buttons:
             hovered = rect.collidepoint(mx, my)
             selected = self.title_menu_index == idx or hovered
-            pygame.draw.rect(self.canvas, COLORS["panel_bg"], rect)
+            pygame.draw.rect(self.overlay_canvas, (*COLORS["panel_bg"][:3], 255), rect)
             pygame.draw.rect(
-                self.canvas,
-                COLORS["panel_selected"] if selected else accent,
+                self.overlay_canvas,
+                (*(COLORS["panel_selected"] if selected else accent)[:3], 255),
                 rect,
                 2 if selected else 1,
             )
-            btn_txt = self.font_md.render(label, True, COLORS["text"])
-            self.canvas.blit(btn_txt, btn_txt.get_rect(center=rect.center))
+            self._queue_text(
+                self._overlay_text_cmds, "md", label, COLORS["text"],
+                rect.centerx, rect.centery, anchor="center",
+            )
 
         controls = [
             "WASD: 移動   滑鼠: 瞄準/射擊   Space: 衝刺   Q: 技能",
@@ -2109,19 +2304,28 @@ class Game:
             "F11: 全螢幕   方向鍵 + Enter: 選單   ESC: 暫停/離開",
         ]
         for idx, line in enumerate(controls):
-            c_surf = self.font_sm.render(line, True, COLORS["text_dim"])
-            self.canvas.blit(c_surf, c_surf.get_rect(center=(VIRTUAL_WIDTH // 2, 198 + idx * 14)))
+            self._queue_text(
+                self._overlay_text_cmds, "sm", line, COLORS["text_dim"],
+                VIRTUAL_WIDTH // 2, 198 + idx * 14, anchor="center",
+            )
 
         mute_lbl = "[M] SFX: OFF" if self.audio.muted else "[M] SFX: ON"
         mute_col = COLORS["hp_fill"] if self.audio.muted else COLORS["text_dim"]
-        self.canvas.blit(self.font_sm.render(mute_lbl, True, mute_col), (8, VIRTUAL_HEIGHT - 14))
+        self._queue_text(
+            self._overlay_text_cmds, "sm", mute_lbl, mute_col,
+            8, VIRTUAL_HEIGHT - 6, anchor="bottomleft", shadow=True,
+        )
 
     def _draw_char_select(self) -> None:
         self._draw_overlay_bg()
-        title = self.font_lg.render("選擇角色", True, COLORS["text_gold"])
-        self.canvas.blit(title, title.get_rect(center=(VIRTUAL_WIDTH // 2, 18)))
-        coin_lbl = self.font_md.render(f"局外金幣：{self.save.coins}", True, COLORS["text_gold"])
-        self.canvas.blit(coin_lbl, coin_lbl.get_rect(center=(VIRTUAL_WIDTH // 2, 40)))
+        self._queue_text(
+            self._overlay_text_cmds, "lg", "選擇角色", COLORS["text_gold"],
+            VIRTUAL_WIDTH // 2, 18, anchor="center", shadow=True, shadow_offset=(2, 2),
+        )
+        self._queue_text(
+            self._overlay_text_cmds, "md", f"局外金幣：{self.save.coins}", COLORS["text_gold"],
+            VIRTUAL_WIDTH // 2, 42, anchor="center",
+        )
 
         mx, my = int(round(self.mouse_vx)), int(round(self.mouse_vy))
         for idx, (cid, rect) in enumerate(zip(CHARACTER_ORDER, self.char_card_rects)):
@@ -2131,35 +2335,36 @@ class Game:
             selected = self.char_select_index == idx or hovered
             accent = cfg["accent_color"]
 
-            pygame.draw.rect(self.canvas, COLORS["panel_bg"], rect)
+            pygame.draw.rect(self.overlay_canvas, (*COLORS["panel_bg"][:3], 255), rect)
             border_col = COLORS["panel_selected"] if selected else (accent if unlocked else COLORS["panel_border"])
-            pygame.draw.rect(self.canvas, border_col, rect, 2 if selected else 1)
+            pygame.draw.rect(self.overlay_canvas, (*border_col[:3], 255), rect, 2 if selected else 1)
 
             preview = self._char_previews[cid]
-            self.canvas.blit(preview, preview.get_rect(center=(rect.centerx, rect.y + 28)))
+            self.overlay_canvas.blit(preview, preview.get_rect(center=(rect.centerx, rect.y + 28)))
 
-            name_lbl = self.font_md.render(cfg["name"], True, COLORS["text"])
-            self.canvas.blit(name_lbl, name_lbl.get_rect(center=(rect.centerx, rect.y + 56)))
-
-            stat_lbl = self.font_sm.render(
+            self._queue_text(
+                self._overlay_text_cmds, "md", cfg["name"], COLORS["text"],
+                rect.centerx, rect.y + 56, anchor="center",
+            )
+            self._queue_text(
+                self._overlay_text_cmds, "sm",
                 f"HP {cfg['max_hp']}  /  護盾 {cfg['max_shield']}",
-                True,
-                COLORS["text_dim"],
+                COLORS["text_dim"], rect.centerx, rect.y + 73, anchor="center",
             )
-            self.canvas.blit(stat_lbl, stat_lbl.get_rect(center=(rect.centerx, rect.y + 73)))
-
-            skill_head = self.font_sm.render(
+            self._queue_text(
+                self._overlay_text_cmds, "sm",
                 f"[Q] {cfg['skill_name']} ({int(cfg['skill_cooldown'])}s)",
-                True,
-                accent,
+                accent, rect.centerx, rect.y + 92, anchor="center",
             )
-            self.canvas.blit(skill_head, skill_head.get_rect(center=(rect.centerx, rect.y + 92)))
 
-            desc_y = rect.y + 107
-            for line in _wrap_text(self.font_sm, str(cfg["skill_desc"]), rect.w - 14)[:2]:
-                dl = self.font_sm.render(line, True, COLORS["text"])
-                self.canvas.blit(dl, dl.get_rect(center=(rect.centerx, desc_y)))
-                desc_y += 13
+            desc_y = rect.y + 109
+            max_line_w = max(80, int(round((rect.w - 14) * self._ui_scale)))
+            for line in _wrap_text(self.font_sm, str(cfg["skill_desc"]), max_line_w)[:2]:
+                self._queue_text(
+                    self._overlay_text_cmds, "sm", line, COLORS["text"],
+                    rect.centerx, desc_y, anchor="center",
+                )
+                desc_y += 12
 
             if unlocked:
                 status_str = "已解鎖 [Enter 開始]"
@@ -2168,57 +2373,73 @@ class Game:
                 cost = int(cfg["unlock_cost"])
                 status_str = f"解鎖：{cost} 金幣"
                 status_col = COLORS["text_gold"] if self.save.coins >= cost else COLORS["hp_fill"]
-            st_lbl = self.font_sm.render(status_str, True, status_col)
-            self.canvas.blit(st_lbl, st_lbl.get_rect(center=(rect.centerx, rect.bottom - 14)))
+            self._queue_text(
+                self._overlay_text_cmds, "sm", status_str, status_col,
+                rect.centerx, rect.bottom - 14, anchor="center",
+            )
 
         if self.char_select_msg:
-            msg_lbl = self.font_sm.render(self.char_select_msg, True, self.char_select_msg_color)
-            self.canvas.blit(msg_lbl, msg_lbl.get_rect(center=(VIRTUAL_WIDTH // 2, 226)))
+            self._queue_text(
+                self._overlay_text_cmds, "sm", self.char_select_msg, self.char_select_msg_color,
+                VIRTUAL_WIDTH // 2, 226, anchor="center", shadow=True,
+            )
 
         hovered_back = self.char_btn_back.collidepoint(mx, my)
-        pygame.draw.rect(self.canvas, COLORS["panel_bg"], self.char_btn_back)
+        pygame.draw.rect(self.overlay_canvas, (*COLORS["panel_bg"][:3], 255), self.char_btn_back)
         pygame.draw.rect(
-            self.canvas,
-            COLORS["panel_selected"] if hovered_back else COLORS["panel_border"],
+            self.overlay_canvas,
+            (*(COLORS["panel_selected"] if hovered_back else COLORS["panel_border"])[:3], 255),
             self.char_btn_back,
             2 if hovered_back else 1,
         )
-        back_txt = self.font_sm.render("[ESC] 返回標題", True, COLORS["text"])
-        self.canvas.blit(back_txt, back_txt.get_rect(center=self.char_btn_back.center))
+        self._queue_text(
+            self._overlay_text_cmds, "sm", "[ESC] 返回標題", COLORS["text"],
+            self.char_btn_back.centerx, self.char_btn_back.centery, anchor="center",
+        )
 
     def _draw_records(self) -> None:
         self._draw_overlay_bg()
-        title = self.font_lg.render("個人記錄", True, COLORS["text_gold"])
-        self.canvas.blit(title, title.get_rect(center=(VIRTUAL_WIDTH // 2, 22)))
+        self._queue_text(
+            self._overlay_text_cmds, "lg", "個人記錄", COLORS["text_gold"],
+            VIRTUAL_WIDTH // 2, 21, anchor="center", shadow=True, shadow_offset=(2, 2),
+        )
 
         left_rect = pygame.Rect(16, 44, 206, 178)
-        pygame.draw.rect(self.canvas, COLORS["panel_bg"], left_rect)
-        pygame.draw.rect(self.canvas, COLORS["panel_border"], left_rect, 1)
-        l_head = self.font_md.render("生涯統計", True, COLORS["player_visor"])
-        self.canvas.blit(l_head, l_head.get_rect(center=(left_rect.centerx, left_rect.y + 13)))
+        pygame.draw.rect(self.overlay_canvas, (*COLORS["panel_bg"][:3], 255), left_rect)
+        pygame.draw.rect(self.overlay_canvas, (*COLORS["panel_border"][:3], 255), left_rect, 1)
+        self._queue_text(
+            self._overlay_text_cmds, "md", "生涯統計", COLORS["player_visor"],
+            left_rect.centerx, left_rect.y + 13, anchor="center",
+        )
         pygame.draw.line(
-            self.canvas,
-            COLORS["panel_border"],
+            self.overlay_canvas,
+            (*COLORS["panel_border"][:3], 255),
             (left_rect.x + 8, left_rect.y + 24),
             (left_rect.right - 8, left_rect.y + 24),
             1,
         )
         for idx, (label, val) in enumerate(self.save.get_records_lines()):
             ry = left_rect.y + 36 + idx * 18
-            lbl_s = self.font_sm.render(label, True, COLORS["text_dim"])
             val_col = COLORS["text_gold"] if idx < 2 else COLORS["text"]
-            val_s = self.font_sm.render(val, True, val_col)
-            self.canvas.blit(lbl_s, lbl_s.get_rect(midleft=(left_rect.x + 10, ry)))
-            self.canvas.blit(val_s, val_s.get_rect(midright=(left_rect.right - 10, ry)))
+            self._queue_text(
+                self._overlay_text_cmds, "sm", label, COLORS["text_dim"],
+                left_rect.x + 10, ry, anchor="midleft",
+            )
+            self._queue_text(
+                self._overlay_text_cmds, "sm", val, val_col,
+                left_rect.right - 10, ry, anchor="midright",
+            )
 
         right_rect = pygame.Rect(232, 44, 232, 178)
-        pygame.draw.rect(self.canvas, COLORS["panel_bg"], right_rect)
-        pygame.draw.rect(self.canvas, COLORS["panel_border"], right_rect, 1)
-        r_head = self.font_md.render("最近 5 局戰績", True, COLORS["text_gold"])
-        self.canvas.blit(r_head, r_head.get_rect(center=(right_rect.centerx, right_rect.y + 13)))
+        pygame.draw.rect(self.overlay_canvas, (*COLORS["panel_bg"][:3], 255), right_rect)
+        pygame.draw.rect(self.overlay_canvas, (*COLORS["panel_border"][:3], 255), right_rect, 1)
+        self._queue_text(
+            self._overlay_text_cmds, "md", "最近 5 局戰績", COLORS["text_gold"],
+            right_rect.centerx, right_rect.y + 13, anchor="center",
+        )
         pygame.draw.line(
-            self.canvas,
-            COLORS["panel_border"],
+            self.overlay_canvas,
+            (*COLORS["panel_border"][:3], 255),
             (right_rect.x + 8, right_rect.y + 24),
             (right_rect.right - 8, right_rect.y + 24),
             1,
@@ -2226,8 +2447,10 @@ class Game:
 
         recent = self.save.recent_runs
         if not recent:
-            empty_s = self.font_sm.render("尚無遊玩紀錄", True, COLORS["text_dim"])
-            self.canvas.blit(empty_s, empty_s.get_rect(center=right_rect.center))
+            self._queue_text(
+                self._overlay_text_cmds, "sm", "尚無遊玩紀錄", COLORS["text_dim"],
+                right_rect.centerx, right_rect.centery, anchor="center",
+            )
         else:
             for idx, entry in enumerate(recent):
                 ry = right_rect.y + 36 + idx * 28
@@ -2239,22 +2462,28 @@ class Game:
                 else:
                     res_col = COLORS["hp_fill"]
 
-                date_s = self.font_sm.render(str(entry.get("date", "")), True, COLORS["text_dim"])
-                res_s = self.font_sm.render(res, True, res_col)
-                self.canvas.blit(date_s, date_s.get_rect(midleft=(right_rect.x + 8, ry)))
-                self.canvas.blit(res_s, res_s.get_rect(midright=(right_rect.right - 8, ry)))
+                self._queue_text(
+                    self._overlay_text_cmds, "sm", str(entry.get("date", "")), COLORS["text_dim"],
+                    right_rect.x + 8, ry, anchor="midleft",
+                )
+                self._queue_text(
+                    self._overlay_text_cmds, "sm", res, res_col,
+                    right_rect.right - 8, ry, anchor="midright",
+                )
 
                 detail = (
                     f"第 {entry.get('floor', 1)} 層  "
                     f"耗時 {format_duration(entry.get('duration_sec', 0.0))}  "
                     f"擊殺 {entry.get('kills', 0)}"
                 )
-                det_s = self.font_sm.render(detail, True, COLORS["text"])
-                self.canvas.blit(det_s, det_s.get_rect(midleft=(right_rect.x + 8, ry + 12)))
+                self._queue_text(
+                    self._overlay_text_cmds, "sm", detail, COLORS["text"],
+                    right_rect.x + 8, ry + 12, anchor="midleft",
+                )
                 if idx < len(recent) - 1:
                     pygame.draw.line(
-                        self.canvas,
-                        COLORS["wall_face_dark"],
+                        self.overlay_canvas,
+                        (*COLORS["wall_face_dark"][:3], 255),
                         (right_rect.x + 8, ry + 20),
                         (right_rect.right - 8, ry + 20),
                         1,
@@ -2262,20 +2491,24 @@ class Game:
 
         mx, my = int(round(self.mouse_vx)), int(round(self.mouse_vy))
         hovered = self.records_btn_back.collidepoint(mx, my)
-        pygame.draw.rect(self.canvas, COLORS["panel_bg"], self.records_btn_back)
+        pygame.draw.rect(self.overlay_canvas, (*COLORS["panel_bg"][:3], 255), self.records_btn_back)
         pygame.draw.rect(
-            self.canvas,
-            COLORS["panel_selected"] if hovered else COLORS["panel_border"],
+            self.overlay_canvas,
+            (*(COLORS["panel_selected"] if hovered else COLORS["panel_border"])[:3], 255),
             self.records_btn_back,
             2 if hovered else 1,
         )
-        back_lbl = self.font_sm.render("[ESC] 返回標題", True, COLORS["text"])
-        self.canvas.blit(back_lbl, back_lbl.get_rect(center=self.records_btn_back.center))
+        self._queue_text(
+            self._overlay_text_cmds, "sm", "[ESC] 返回標題", COLORS["text"],
+            self.records_btn_back.centerx, self.records_btn_back.centery, anchor="center",
+        )
 
     def _draw_paused(self) -> None:
         self._draw_overlay_bg()
-        title = self.font_lg.render("PAUSED", True, COLORS["text_gold"])
-        self.canvas.blit(title, title.get_rect(center=(VIRTUAL_WIDTH // 2, 62)))
+        self._queue_text(
+            self._overlay_text_cmds, "lg", "PAUSED", COLORS["text_gold"],
+            VIRTUAL_WIDTH // 2, 62, anchor="center", shadow=True, shadow_offset=(2, 2),
+        )
 
         labels = {
             "resume": "[1] RESUME",
@@ -2287,38 +2520,46 @@ class Game:
         mx, my = int(round(self.mouse_vx)), int(round(self.mouse_vy))
         for action, rect in self.pause_buttons:
             hovered = rect.collidepoint(mx, my)
-            pygame.draw.rect(self.canvas, COLORS["panel_bg"], rect)
+            pygame.draw.rect(self.overlay_canvas, (*COLORS["panel_bg"][:3], 255), rect)
             border = COLORS["panel_selected"] if hovered else COLORS["panel_border"]
-            pygame.draw.rect(self.canvas, border, rect, 2 if hovered else 1)
-            txt = self.font_sm.render(labels[action], True, COLORS["text"])
-            self.canvas.blit(txt, txt.get_rect(center=rect.center))
+            pygame.draw.rect(self.overlay_canvas, (*border[:3], 255), rect, 2 if hovered else 1)
+            self._queue_text(
+                self._overlay_text_cmds, "md", labels[action], COLORS["text"],
+                rect.centerx, rect.centery, anchor="center",
+            )
 
     def _draw_overlay_bg(self, alpha: int = 225) -> None:
-        overlay = pygame.Surface(VIRTUAL_SIZE, pygame.SRCALPHA)
-        overlay.fill((8, 10, 18, max(0, min(255, int(alpha)))))
-        self.canvas.blit(overlay, (0, 0))
+        self.overlay_canvas.fill((8, 10, 18, max(0, min(255, int(alpha)))))
 
     def _draw_perk_select(self) -> None:
         self._draw_overlay_bg()
         is_capped = self.player.total_perks >= PERK_TOTAL_CAP
         title_str = "補給選擇" if is_capped else "選擇天賦"
-        title = self.font_lg.render(title_str, True, COLORS["text_gold"])
-        self.canvas.blit(title, title.get_rect(center=(VIRTUAL_WIDTH // 2, 18)))
+        self._queue_text(
+            self._overlay_text_cmds, "lg", title_str, COLORS["text_gold"],
+            VIRTUAL_WIDTH // 2, 18, anchor="center", shadow=True, shadow_offset=(2, 2),
+        )
 
         if is_capped:
             cap_msg = (
                 f"天賦已達上限 ({PERK_TOTAL_CAP}/{PERK_TOTAL_CAP})，"
-                "無法再獲得新能力，後續僅提供生命與護盾補給"
+                "無法再獲得新能力，後續僅提供生命與備彈補給"
             )
-            cap_lbl = self.font_sm.render(cap_msg, True, COLORS["text_gold"])
-            self.canvas.blit(cap_lbl, cap_lbl.get_rect(center=(VIRTUAL_WIDTH // 2, 40)))
+            self._queue_text(
+                self._overlay_text_cmds, "sm", cap_msg, COLORS["text_gold"],
+                VIRTUAL_WIDTH // 2, 41, anchor="center",
+            )
         else:
             prog_msg = f"天賦進度：{self.player.total_perks} / {PERK_TOTAL_CAP}"
-            prog_lbl = self.font_md.render(prog_msg, True, COLORS["player_visor"])
-            self.canvas.blit(prog_lbl, prog_lbl.get_rect(center=(VIRTUAL_WIDTH // 2, 40)))
+            self._queue_text(
+                self._overlay_text_cmds, "md", prog_msg, COLORS["player_visor"],
+                VIRTUAL_WIDTH // 2, 41, anchor="center",
+            )
 
-        sub = self.font_sm.render("按 1 / 2 / 3 或點擊卡片選擇", True, COLORS["text_dim"])
-        self.canvas.blit(sub, sub.get_rect(center=(VIRTUAL_WIDTH // 2, 58)))
+        self._queue_text(
+            self._overlay_text_cmds, "sm", "按 1 / 2 / 3 或點擊卡片選擇", COLORS["text_dim"],
+            VIRTUAL_WIDTH // 2, 58, anchor="center",
+        )
 
         mx, my = int(round(self.mouse_vx)), int(round(self.mouse_vy))
         for i, (perk, rect) in enumerate(zip(self.perk_choices, self.perk_rects)):
@@ -2327,30 +2568,39 @@ class Game:
             is_supply = bool(perk.get("is_supply", False))
             stars = int(perk.get("stars", 1))
 
-            pygame.draw.rect(self.canvas, COLORS["panel_bg"], rect)
+            pygame.draw.rect(self.overlay_canvas, (*COLORS["panel_bg"][:3], 255), rect)
             if is_cost:
                 border_col = COLORS["panel_selected"] if hovered else COLORS["perk_cost_border"]
                 border_w = 2
             else:
                 border_col = COLORS["panel_selected"] if hovered else perk["color"]
                 border_w = 2 if hovered else 1
-            pygame.draw.rect(self.canvas, border_col, rect, border_w)
+            pygame.draw.rect(self.overlay_canvas, (*border_col[:3], 255), rect, border_w)
 
             if is_cost:
-                key_lbl = self.font_sm.render(f"[{i + 1}]", True, COLORS["perk_cost_text"])
-                self.canvas.blit(key_lbl, key_lbl.get_rect(midleft=(rect.x + 8, rect.y + 12)))
-                tag_lbl = self.font_sm.render("[代價]", True, COLORS["perk_cost_text"])
-                self.canvas.blit(tag_lbl, tag_lbl.get_rect(midright=(rect.right - 8, rect.y + 12)))
+                self._queue_text(
+                    self._overlay_text_cmds, "sm", f"[{i + 1}]", COLORS["perk_cost_text"],
+                    rect.x + 8, rect.y + 12, anchor="midleft",
+                )
+                self._queue_text(
+                    self._overlay_text_cmds, "sm", "[代價]", COLORS["perk_cost_text"],
+                    rect.right - 8, rect.y + 12, anchor="midright",
+                )
             else:
-                key_lbl = self.font_sm.render(f"[{i + 1}]", True, perk["color"])
-                self.canvas.blit(key_lbl, key_lbl.get_rect(center=(rect.centerx, rect.y + 12)))
+                self._queue_text(
+                    self._overlay_text_cmds, "sm", f"[{i + 1}]", perk["color"],
+                    rect.centerx, rect.y + 12, anchor="center",
+                )
 
             star_col = COLORS["perk_5star"] if stars >= 5 else COLORS["text_gold"]
-            star_lbl = self.font_sm.render(format_stars(stars), True, star_col)
-            self.canvas.blit(star_lbl, star_lbl.get_rect(center=(rect.centerx, rect.y + 27)))
-
-            nm = self.font_md.render(perk["name"], True, COLORS["text"])
-            self.canvas.blit(nm, nm.get_rect(center=(rect.centerx, rect.y + 44)))
+            self._queue_text(
+                self._overlay_text_cmds, "sm", format_stars(stars), star_col,
+                rect.centerx, rect.y + 27, anchor="center",
+            )
+            self._queue_text(
+                self._overlay_text_cmds, "md", perk["name"], COLORS["text"],
+                rect.centerx, rect.y + 44, anchor="center",
+            )
 
             if is_supply:
                 lv_str = "補給卡 (不計上限)"
@@ -2361,40 +2611,52 @@ class Game:
                 nxt_str = "MAX" if cur_lv + 1 >= max_lv else f"Lv.{cur_lv + 1}"
                 lv_str = f"Lv.{cur_lv} → {nxt_str} (上限 Lv.{max_lv})"
                 lv_col = COLORS["text_gold"] if cur_lv + 1 >= max_lv else COLORS["player_visor"]
-            lv_lbl = self.font_sm.render(lv_str, True, lv_col)
-            self.canvas.blit(lv_lbl, lv_lbl.get_rect(center=(rect.centerx, rect.y + 63)))
+            self._queue_text(
+                self._overlay_text_cmds, "sm", lv_str, lv_col,
+                rect.centerx, rect.y + 63, anchor="center",
+            )
 
             pygame.draw.line(
-                self.canvas,
-                COLORS["panel_border"],
+                self.overlay_canvas,
+                (*COLORS["panel_border"][:3], 255),
                 (rect.x + 8, rect.y + 75),
                 (rect.right - 8, rect.y + 75),
                 1,
             )
 
-            text_y = rect.y + 84
-            max_line_w = rect.w - 14
+            text_y = rect.y + 88
+            max_line_w = max(80, int(round((rect.w - 14) * self._ui_scale)))
             if is_cost:
                 for line in _wrap_text(self.font_sm, str(perk.get("pros", "")), max_line_w):
-                    lbl = self.font_sm.render(line, True, COLORS["vampire_heal"])
-                    self.canvas.blit(lbl, lbl.get_rect(center=(rect.centerx, text_y)))
-                    text_y += 14
+                    self._queue_text(
+                        self._overlay_text_cmds, "sm", line, COLORS["vampire_heal"],
+                        rect.centerx, text_y, anchor="center",
+                    )
+                    text_y += 12
                 for line in _wrap_text(self.font_sm, str(perk.get("cons", "")), max_line_w):
-                    lbl = self.font_sm.render(line, True, COLORS["perk_cost_text"])
-                    self.canvas.blit(lbl, lbl.get_rect(center=(rect.centerx, text_y)))
-                    text_y += 14
+                    self._queue_text(
+                        self._overlay_text_cmds, "sm", line, COLORS["perk_cost_text"],
+                        rect.centerx, text_y, anchor="center",
+                    )
+                    text_y += 12
             else:
                 for line in _wrap_text(self.font_sm, str(perk.get("desc", "")), max_line_w)[:3]:
-                    lbl = self.font_sm.render(line, True, COLORS["text_dim"])
-                    self.canvas.blit(lbl, lbl.get_rect(center=(rect.centerx, text_y)))
-                    text_y += 14
+                    self._queue_text(
+                        self._overlay_text_cmds, "sm", line, COLORS["text_dim"],
+                        rect.centerx, text_y, anchor="center",
+                    )
+                    text_y += 12
 
     def _draw_victory_choice(self) -> None:
         self._draw_overlay_bg()
-        title = self.font_lg.render("FLOOR 3 CLEARED!", True, COLORS["text_gold"])
-        self.canvas.blit(title, title.get_rect(center=(VIRTUAL_WIDTH // 2, 74)))
-        sub = self.font_sm.render("Choose your path:", True, COLORS["text"])
-        self.canvas.blit(sub, sub.get_rect(center=(VIRTUAL_WIDTH // 2, 108)))
+        self._queue_text(
+            self._overlay_text_cmds, "lg", "FLOOR 3 CLEARED!", COLORS["text_gold"],
+            VIRTUAL_WIDTH // 2, 74, anchor="center", shadow=True, shadow_offset=(2, 2),
+        )
+        self._queue_text(
+            self._overlay_text_cmds, "sm", "Choose your path:", COLORS["text"],
+            VIRTUAL_WIDTH // 2, 108, anchor="center",
+        )
 
         mx, my = int(round(self.mouse_vx)), int(round(self.mouse_vy))
         for rect, label, key_hint, col in (
@@ -2402,12 +2664,21 @@ class Game:
             (self.victory_btn_endless, "ENDLESS", "[2] Floor 4+ & Perk", COLORS["panel_selected"]),
         ):
             hovered = rect.collidepoint(mx, my)
-            pygame.draw.rect(self.canvas, COLORS["panel_bg"], rect)
-            pygame.draw.rect(self.canvas, col if hovered else COLORS["panel_border"], rect, 2 if hovered else 1)
-            t1 = self.font_md.render(label, True, col)
-            t2 = self.font_sm.render(key_hint, True, COLORS["text"])
-            self.canvas.blit(t1, t1.get_rect(center=(rect.centerx, rect.y + 15)))
-            self.canvas.blit(t2, t2.get_rect(center=(rect.centerx, rect.y + 30)))
+            pygame.draw.rect(self.overlay_canvas, (*COLORS["panel_bg"][:3], 255), rect)
+            pygame.draw.rect(
+                self.overlay_canvas,
+                (*(col if hovered else COLORS["panel_border"])[:3], 255),
+                rect,
+                2 if hovered else 1,
+            )
+            self._queue_text(
+                self._overlay_text_cmds, "md", label, col,
+                rect.centerx, rect.y + 15, anchor="center",
+            )
+            self._queue_text(
+                self._overlay_text_cmds, "sm", key_hint, COLORS["text"],
+                rect.centerx, rect.y + 30, anchor="center",
+            )
 
     def _draw_summary(self, victory: bool) -> None:
         self._draw_overlay_bg(225)
@@ -2415,20 +2686,24 @@ class Game:
         h_col = COLORS["text_gold"] if victory else COLORS["hp_fill"]
 
         panel = pygame.Rect((VIRTUAL_WIDTH - 290) // 2, 48, 290, 180)
-        pygame.draw.rect(self.canvas, COLORS["minimap_bg"], panel, border_radius=4)
-        pygame.draw.rect(self.canvas, COLORS["panel_border"], panel, 1, border_radius=4)
+        pygame.draw.rect(self.overlay_canvas, (*COLORS["minimap_bg"][:3], 255), panel, border_radius=4)
+        pygame.draw.rect(self.overlay_canvas, (*COLORS["panel_border"][:3], 255), panel, 1, border_radius=4)
         pygame.draw.rect(
-            self.canvas,
-            h_col,
+            self.overlay_canvas,
+            (*h_col[:3], 255),
             (panel.x + 12, panel.y + 1, panel.w - 24, 2),
         )
 
-        title = self.font_lg.render(heading, True, h_col)
-        self.canvas.blit(title, title.get_rect(center=(VIRTUAL_WIDTH // 2, 70)))
+        self._queue_text(
+            self._overlay_text_cmds, "lg", heading, h_col,
+            VIRTUAL_WIDTH // 2, 70, anchor="center", shadow=True, shadow_offset=(2, 2),
+        )
 
         if self.run_new_record["new_best_floor"] or self.run_new_record["new_fastest_clear"]:
-            nr_lbl = self.font_md.render("★ NEW RECORD! ★", True, COLORS["perk_5star"])
-            self.canvas.blit(nr_lbl, nr_lbl.get_rect(center=(VIRTUAL_WIDTH // 2, 94)))
+            self._queue_text(
+                self._overlay_text_cmds, "md", "★ NEW RECORD! ★", COLORS["perk_5star"],
+                VIRTUAL_WIDTH // 2, 95, anchor="center",
+            )
 
         stats = [
             f"到達層數：第 {self.floor.floor_num} 層",
@@ -2437,13 +2712,27 @@ class Game:
             f"結餘金幣：{self.run_coins}   天賦：{self.player.total_perks}/{PERK_TOTAL_CAP}",
         ]
         for idx, line in enumerate(stats):
-            surf = self.font_md.render(line, True, COLORS["text"])
-            self.canvas.blit(surf, surf.get_rect(center=(VIRTUAL_WIDTH // 2, 118 + idx * 19)))
+            self._queue_text(
+                self._overlay_text_cmds, "md", line, COLORS["text"],
+                VIRTUAL_WIDTH // 2, 118 + idx * 19, anchor="center",
+            )
 
-        retry = self.font_sm.render("R / Enter / Space: 再來一局  |  T: 標題  |  ESC: 離開", True, COLORS["text_gold"])
-        self.canvas.blit(retry, retry.get_rect(center=(VIRTUAL_WIDTH // 2, 211)))
+        self._queue_text(
+            self._overlay_text_cmds, "sm",
+            "R / Enter / Space: 再來一局  |  T: 標題  |  ESC: 離開",
+            COLORS["text_gold"], VIRTUAL_WIDTH // 2, 211, anchor="center",
+        )
 
     def _render(self) -> None:
+        present_rect = self._get_present_rect()
+        self._sync_ui_fonts(present_rect)
+
+        self._world_text_cmds.clear()
+        self._hud_text_cmds.clear()
+        self._overlay_text_cmds.clear()
+        self.hud_canvas.fill((0, 0, 0, 0))
+        self.overlay_canvas.fill((0, 0, 0, 0))
+
         biome = get_biome_for_floor(self.floor.floor_num)
         self.canvas.fill(biome["bg_color"])
         room = self.floor.current_room
@@ -2457,6 +2746,7 @@ class Game:
 
         self._draw_room(ox, oy)
 
+        draw_hud = False
         if self.state not in ("TITLE", "CHAR_SELECT", "RECORDS"):
             self._draw_wine_puddles(rcam_x, rcam_y)
             for cr in room.crates:
@@ -2464,7 +2754,18 @@ class Game:
             if room.chest is not None:
                 room.chest.draw(self.canvas, self.sprites, rcam_x, rcam_y)
             for item in room.shop_items:
-                item.draw(self.canvas, self.sprites, self.font_sm, rcam_x, rcam_y)
+                item.draw(self.canvas, self.sprites, self.font_sm, rcam_x, rcam_y, draw_text=False)
+                if not item.purchased:
+                    sx = item.x - rcam_x
+                    sy = item.y - rcam_y
+                    self._queue_text(
+                        self._world_text_cmds, "sm", item.name, COLORS["text"],
+                        sx, sy + 18, anchor="center", shadow=True,
+                    )
+                    self._queue_text(
+                        self._world_text_cmds, "sm", f"{item.price}G", COLORS["text_gold"],
+                        sx, sy + 27, anchor="center", shadow=True,
+                    )
             if room.portal is not None:
                 room.portal.draw(self.canvas, self.sprites, rcam_x, rcam_y)
             if room.weapon_drop is not None:
@@ -2489,12 +2790,18 @@ class Game:
             for pt in self.particles:
                 pt.draw(self.canvas, rcam_x, rcam_y)
             for ft in self.floating_texts:
-                ft.draw(self.canvas, self.font_sm, rcam_x, rcam_y)
+                if ft.alive:
+                    self._queue_text(
+                        self._world_text_cmds, "sm", ft.text, ft.color,
+                        ft.x - rcam_x, ft.y - rcam_y, anchor="center", shadow=True,
+                    )
 
             if self.state not in ("VICTORY_SUMMARY", "GAME_OVER"):
+                draw_hud = True
                 self._draw_interact_prompt(rcam_x, rcam_y)
                 self._draw_hud()
 
+        overlay_active = True
         if self.state == "TITLE":
             self._draw_title()
         elif self.state == "CHAR_SELECT":
@@ -2511,14 +2818,36 @@ class Game:
             self._draw_summary(victory=True)
         elif self.state == "GAME_OVER":
             self._draw_summary(victory=False)
+        else:
+            overlay_active = False
 
+        # 第 1 層：480×270 像素遊戲畫面放大至視窗
+        self.screen.fill((0, 0, 0))
+        scaled_world = pygame.transform.scale(self.canvas, (present_rect.w, present_rect.h))
+        self.screen.blit(scaled_world, present_rect.topleft)
+
+        self.screen.set_clip(present_rect)
+
+        # 第 2 層：世界座標反鋸齒文字（商店標籤、浮動傷害）
+        self._flush_text_layer(self._world_text_cmds)
+
+        # 第 3 層：HUD 圖示／血條與反鋸齒文字（暫停或天賦介面時會一併被遮罩壓暗）
+        if draw_hud:
+            scaled_hud = pygame.transform.scale(self.hud_canvas, (present_rect.w, present_rect.h))
+            self.screen.blit(scaled_hud, present_rect.topleft)
+            self._flush_text_layer(self._hud_text_cmds)
+
+        # 第 4 層：半透明遮罩與 UI 面板＋最上層銳利反鋸齒文字
+        if overlay_active:
+            scaled_overlay = pygame.transform.scale(self.overlay_canvas, (present_rect.w, present_rect.h))
+            self.screen.blit(scaled_overlay, present_rect.topleft)
+            self._flush_text_layer(self._overlay_text_cmds)
+
+        # 第 5 層：最上層像素風準星
         if self.state not in ("VICTORY_SUMMARY", "GAME_OVER"):
             self._draw_crosshair()
 
-        present_rect = self._get_present_rect()
-        self.screen.fill((0, 0, 0))
-        scaled = pygame.transform.scale(self.canvas, (present_rect.w, present_rect.h))
-        self.screen.blit(scaled, present_rect.topleft)
+        self.screen.set_clip(None)
         pygame.display.flip()
 
     def run(self) -> None:

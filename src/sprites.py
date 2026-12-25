@@ -1641,6 +1641,132 @@ def make_flash_surface(
     return _maybe_convert_alpha(flashed)
 
 
+
+# 《孔子的論語》五德「仁義禮智信」15x15 像素彈幕精靈（高對比深底＋五德外框）
+CONFUCIUS_BULLET_SPECS: dict[str, tuple[list[str], dict[str, ColorRGBA]]] = {
+    "bullet_confucius_ren": (
+        [
+            "..BBBBBBBBBBB..",
+            ".BDDDDDDDDDDDB.",
+            "BDDDWDDDDDDDDDB",
+            "BDDDWDDDDDDDDDB",
+            "BDDWDDDWWWWWDDB",
+            "BDWWDDDDDDDDDDB",
+            "BDDWDDDDDDDDDDB",
+            "BDDWDDDDDDDDDDB",
+            "BDDWDDDDDDDDDDB",
+            "BDDWDDDDDDDDDDB",
+            "BDDWDDWWWWWWWDB",
+            "BDDWDDDDDDDDDDB",
+            "BDDWDDDDDDDDDDB",
+            ".BDDDDDDDDDDDB.",
+            "..BBBBBBBBBBB..",
+        ],
+        {
+            "B": (255, 212, 94, 255),
+            "D": (22, 18, 30, 240),
+            "W": (255, 248, 214, 255),
+        },
+    ),
+    "bullet_confucius_yi": (
+        [
+            "..BBBBBBBBBBB..",
+            ".BDDDDDDDDDDDB.",
+            "BDDDWDDDDWDDDDB",
+            "BDDWWWWWWWWWDDB",
+            "BDDDDDDWDDDDDDB",
+            "BDDDWWWWWWWDDDB",
+            "BDDDDDDWDDDDDDB",
+            "BDDWWWWWWWWWDDB",
+            "BDDDWWWDWDWDDDB",
+            "BDDDDWDDWDDWDDB",
+            "BDWWWWWWDWWDDDB",
+            "BDDDDWDDWDDWDDB",
+            "BDDDWWDWDDWWWDB",
+            ".BDDDDDDDDDDDB.",
+            "..BBBBBBBBBBB..",
+        ],
+        {
+            "B": (244, 78, 86, 255),
+            "D": (22, 18, 30, 240),
+            "W": (255, 224, 226, 255),
+        },
+    ),
+    "bullet_confucius_li": (
+        [
+            "..BBBBBBBBBBB..",
+            ".BDDDDDDDDDDDB.",
+            "BDDWDDWWWWWWWDB",
+            "BDDDDDWDWDWDWDB",
+            "BDWWWDWWWWWWWDB",
+            "BDDDWDWDWDWDWDB",
+            "BDDWDDWWWWWWWDB",
+            "BDWWWDDWWWWWDDB",
+            "BDDWDDDDDDDDDDB",
+            "BDDWDDWWWWWWDDB",
+            "BDDWDDDWDDWDDDB",
+            "BDDWDDDWDDWDDDB",
+            "BDDWDDWWWWWWWDB",
+            ".BDDDDDDDDDDDB.",
+            "..BBBBBBBBBBB..",
+        ],
+        {
+            "B": (74, 232, 186, 255),
+            "D": (22, 18, 30, 240),
+            "W": (224, 255, 244, 255),
+        },
+    ),
+    "bullet_confucius_zhi": (
+        [
+            "..BBBBBBBBBBB..",
+            ".BDDDDDDDDDDDB.",
+            "BDDWDDDDWWWWDDB",
+            "BDWWWWWDWDDWDDB",
+            "BDDDWDDDWDDWDDB",
+            "BDWWWWWDWWWWDDB",
+            "BDDWDWDDDDDDDDB",
+            "BDDDWWWWWWWDDDB",
+            "BDDDWDDDDDWDDDB",
+            "BDDDWWWWWWWDDDB",
+            "BDDDWDDDDDWDDDB",
+            "BDDDWDDDDDWDDDB",
+            "BDDDWWWWWWWDDDB",
+            ".BDDDDDDDDDDDB.",
+            "..BBBBBBBBBBB..",
+        ],
+        {
+            "B": (92, 178, 255, 255),
+            "D": (22, 18, 30, 240),
+            "W": (226, 244, 255, 255),
+        },
+    ),
+    "bullet_confucius_xin": (
+        [
+            "..BBBBBBBBBBB..",
+            ".BDDDDDDDDDDDB.",
+            "BDDDWDDDWDDDDDB",
+            "BDDDWDWWWWWWWDB",
+            "BDDWDDDDDDDDDDB",
+            "BDWWDDDWWWWWDDB",
+            "BDDWDDDDDDDDDDB",
+            "BDDWDDDWWWWWDDB",
+            "BDDWDDDDDDDDDDB",
+            "BDDWDDDWWWWWDDB",
+            "BDDWDDDWDDDWDDB",
+            "BDDWDDDWDDDWDDB",
+            "BDDWDDDWWWWWDDB",
+            ".BDDDDDDDDDDDB.",
+            "..BBBBBBBBBBB..",
+        ],
+        {
+            "B": (255, 166, 62, 255),
+            "D": (22, 18, 30, 240),
+            "W": (255, 240, 216, 255),
+        },
+    ),
+}
+
+
 def make_bullet_surface(
     shape: str,
     size: int,
@@ -1710,6 +1836,10 @@ class SpriteManager:
                 glow_color=glow_color,
                 core_color=core_color,
             )
+
+        for name, (grid, palette) in CONFUCIUS_BULLET_SPECS.items():
+            validate_grid(grid, palette, name=name, expected_size=(15, 15))
+            self._base[name] = build_surface(grid, palette)
 
         # 預先快取翻轉與閃白版本，避免戰鬥中即時計算
         for name, surf in self._base.items():
